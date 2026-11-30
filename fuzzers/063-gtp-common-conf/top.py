@@ -61,6 +61,8 @@ assign out = in;
 
     luts = LutMaker()
 
+    gtgrefclk_random = random.Random(int(os.getenv("SEED"), 16) + 1)
+
     params_dict = {"tile_type": None}
     params_list = list()
 
@@ -178,11 +180,33 @@ IBUFDS_GTE2 #(
                           "BOTH_GTREFCLK_USED"]:
                 params[param] = 0
 
+            # A fabric clock on GTGREFCLK0 or GTGREFCLK1, or none.  Both ports
+            # use the GTGREFCLK0 site pin and set GTGREFCLK0_USED.  It shares
+            # bits with the GTREFCLK features, so a GTPE2_COMMON with a fabric
+            # clock gets no IBUFDS_GTE2 clock.  The choice has its own
+            # generator, and the IBUFDS_GTE2 choices below are still drawn, so
+            # the other parameters keep the values they had.
+            gtgrefclk = gtgrefclk_random.choice([None, None, 0, 1])
+            params["GTGREFCLK0_USED"] = int(gtgrefclk is not None)
+            if gtgrefclk is not None:
+                print(
+                    """
+wire gtgrefclk_{site};
+
+(* KEEP, DONT_TOUCH *)
+BUFG bufg_gtgrefclk_{site} (.I({i}), .O(gtgrefclk_{site}));""".format(
+                        site=site_name, i=luts.get_next_output_net()))
+                verilog_ports += """
+            .GTGREFCLK{}(gtgrefclk_{}),""".format(gtgrefclk, site_name)
+
             if tile_name in ibufds_out_wires:
                 gtrefclk_ports_used = 0
 
                 for wire, location in ibufds_out_wires[tile_name]:
                     if random.random() < 0.5:
+                        continue
+
+                    if gtgrefclk is not None:
                         continue
 
                     verilog_ports += """
