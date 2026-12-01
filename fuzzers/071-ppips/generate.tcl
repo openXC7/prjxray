@@ -377,7 +377,8 @@ foreach tile_type {BRAM_L BRAM_R} {
     }
 }
 
-foreach tile_type {CFG_CENTER_TOP CFG_CENTER_MID CFG_CENTER_BOT} {
+foreach tile_type {CFG_CENTER_TOP CFG_CENTER_MID CFG_CENTER_BOT \
+                   MONITOR_BOT MONITOR_BOT_FUJI2 MONITOR_BOT_PELE1} {
     set tiles [get_tiles -filter "TILE_TYPE == $tile_type"]
     if {[llength $tiles] != 0} {
         set tile [lindex $tiles 0]
