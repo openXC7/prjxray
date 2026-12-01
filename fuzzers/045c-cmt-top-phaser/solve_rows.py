@@ -120,8 +120,14 @@ def main():
                 empty.append(t)
         if len(empty) > 1:
             errors.append("more than one input with no bits: " + " ".join(empty))
-        for t in empty:
-            rows[t] = {"!" + b for b in mux_bits}
+        # Each row lists the mux's other bits as cleared, so that a code
+        # matches exactly one row: without them PHASERREF1 (two bits) also
+        # matches PHASERREF0 and PHASERREF_BELOW1 (one each), and bit2fasm
+        # decodes one mux as three inputs. The input with no bits is all
+        # cleared.
+        for t in inputs:
+            if t in rows:
+                rows[t] = rows[t] | {"!" + b for b in mux_bits - rows[t]}
         group_bits[rt] = rt_row | mux_bits
         notes.append("{}: route-through {} from {} tiles".format(rt, " ".join(sorted(rt_row)), len(have)))
 

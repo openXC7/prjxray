@@ -29,15 +29,19 @@ column, LOWER_T words 27..45.
 Measured on xc7a100t with Vivado 2025.2, by forcing each input in turn
 (see `gate_rows.txt`). In UPPER_B, for PHASER_IN C:
 
-| row | bits |
-|---|---|
-| route-through | `28_120 29_123` |
-| `PHASERREF0` | `29_155` |
-| `PHASERREF1` | `28_155 29_155` |
-| `PHASERREF_ABOVE0` | `28_156` |
-| `PHASERREF_ABOVE1` | `28_155 28_156` |
-| `PHASERREF_BELOW0` | (none) |
-| `PHASERREF_BELOW1` | `28_155` |
+| row | bits set | row written |
+|---|---|---|
+| route-through | `28_120 29_123` | `28_120 29_123` |
+| `PHASERREF0` | `29_155` | `!28_155 !28_156 29_155` |
+| `PHASERREF1` | `28_155 29_155` | `28_155 !28_156 29_155` |
+| `PHASERREF_ABOVE0` | `28_156` | `!28_155 28_156 !29_155` |
+| `PHASERREF_ABOVE1` | `28_155 28_156` | `28_155 28_156 !29_155` |
+| `PHASERREF_BELOW0` | (none) | `!28_155 !28_156 !29_155` |
+| `PHASERREF_BELOW1` | `28_155` | `28_155 !28_156 !29_155` |
+
+Each input row lists the mux's other bits as cleared, so that a code
+matches one row only. Without them, bit2fasm read `PHASERREF1` as
+`PHASERREF0`, `PHASERREF1` and `PHASERREF_BELOW1` at once.
 
 So `29_W_27` means "own region", `28_W_28` "region above", neither "region
 below", and `28_W_27` "input 1", one word above the route-through bits.
