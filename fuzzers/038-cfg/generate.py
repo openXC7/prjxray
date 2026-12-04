@@ -14,6 +14,16 @@ import json
 from prjxray.segmaker import Segmaker
 from prjxray import verilog
 from prjxray import segmaker
+from prjxray import util
+from prjxray.db import Database
+
+
+def cfg_center_mid_tile():
+    grid = Database(util.get_db_root(), util.get_part()).grid()
+    for tile_name in sorted(grid.tiles()):
+        loc = grid.loc_of_tilename(tile_name)
+        if grid.gridinfo_at_loc(loc).tile_type == "CFG_CENTER_MID":
+            return tile_name
 
 
 def bitfilter(frame, word):
@@ -36,6 +46,12 @@ def run():
     icap_present = bool(icap_sites)
     icap_site = icap_sites[0] if icap_present else "ICAP_X0Y1"
     segmk.add_site_tag(icap_site, "IN_USE", icap_present)
+
+    # The DNA_PORT site is in CFG_CENTER_TOP, a tile without bits; its enable
+    # is in CFG_CENTER_MID, so the tag goes on that tile.
+    dna_port_present = any(p["site_type"] == "DNA_PORT" for p in design)
+    segmk.add_tile_tag(
+        cfg_center_mid_tile(), "DNA_PORT.IN_USE", dna_port_present)
 
     for p in design:
         ps = p["params"]
