@@ -245,6 +245,13 @@ CLBLM_L_X10Y102.SLICEM_X0.SRUSEDMUX 1
         self.assertIn(self.HP_OQUSED, bits)
         self.assertNotIn(self.HP_OMUX_D1, bits)
 
+    def test_hp_diff_input(self):
+        '''A differential HP input gets no IBUFDS_BANK_GLUE (DIFF_TERM)'''
+        bits = frm2bits(
+            self.fasm2frames(
+                'LIOB18_X1Y10.IOB_Y0.LVDS_SSTL12_SSTL135_SSTL15.IN_DIFF\n'))
+        self.assertEqual(bits, {(0x00421026, 21, 30), (0x00421027, 18, 1)})
+
     def test_unknown_tile(self):
         '''A tile missing from the part is a lookup error, not a KeyError'''
         with self.assertRaisesRegex(fasm_assembler.FasmLookupError,
