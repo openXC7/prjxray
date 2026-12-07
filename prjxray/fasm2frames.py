@@ -481,14 +481,6 @@ def run(
                 return None
             return grid.tilename_at_loc(ioi_loc), "OLOGIC_Y" + site[-1]
 
-        # Track whether the col-32 LIOB18 column has any Y1 OBUFs anywhere.
-        # When it does, Vivado lights a 6-bit "DCI cascade + bank active"
-        # pattern in INT_L_X32Y49 — the bottom-most INT_L tile of the X32
-        # routing spine that serves the LIOB18 column. The same indicator
-        # exists for the X110 (R-side IOB) column too, mirrored at
-        # INT_R_X110Y49 — we'd add that when the first RIOB18 test design
-        # asks for it.
-        any_liob18_y1_obuf = False
         # PUDC_B's tile already gets its own IN/IN_ONLY/PULLUP/SLEW features
         # injected above; do NOT also fire the IBUF_HP_BANK_GLUE rule on it.
         # Empirically (Vivado-built rst_to_led ref) the PUDC_B tile does not
@@ -511,14 +503,6 @@ def run(
                                              site) not in configured_ologics:
                 feature = "{}.{}.OBUF_HP_BANK_GLUE".format(tile, site)
                 for line in fasm.parse_fasm_string(feature):
-                    assembler.add_fasm_line(line, glue_missing)
-            if kind['out'] and site == 'IOB_Y1' and tile.startswith('LIOB18_X81'):
-                any_liob18_y1_obuf = True
-
-        if any_liob18_y1_obuf:
-            for tag in ('INT_L_X32Y49.IOB_COL_OBUF_CASCADE_Y1',
-                        'INT_L_X32Y49.IOB_COL_BANK_ACTIVE'):
-                for line in fasm.parse_fasm_string(tag):
                     assembler.add_fasm_line(line, glue_missing)
 
         # GFAN0 T-tie root glue. When the design has an OBUF whose T
