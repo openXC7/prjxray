@@ -417,7 +417,7 @@ def run(
         # whenever any IOB feature is set on an HP-bank tile, mirroring the
         # STEPDOWN walk above.
         glue_missing = []
-        liob_in_features = defaultdict(lambda: {'in': False, 'out': False, 'diff_in': False})
+        liob_in_features = defaultdict(lambda: {'in': False, 'out': False})
         for set_feature in set_features:
             if set_feature.value == 0:
                 continue
@@ -438,10 +438,10 @@ def run(
             # on IBUF tiles too as bank-wide defaults (Vivado emits
             # SLEW.SLOW on every unused IOB), so they would mis-classify
             # IBUFs as IOBUFs and inject spurious OBUF_HP_BANK_GLUE bits.
-            # ".IN_DIFF" indicates an IBUFDS (LVDS differential input).
-            if "IN_DIFF" in tag:
-                liob_in_features[(tile, site)]['diff_in'] = True
-            elif "IN_ONLY" in tag or tag.endswith(".IN") or "IBUFDISABLE" in tag:
+            # A differential input (".IN_DIFF") needs no glue: the 7 bits of
+            # IBUFDS_BANK_GLUE are DIFF_TERM, the 100 ohm termination of an
+            # LVDS pair, which Vivado sets only when the design asks for it.
+            if "IN_ONLY" in tag or tag.endswith(".IN") or "IBUFDISABLE" in tag:
                 liob_in_features[(tile, site)]['in'] = True
             if ".DRIVE." in tag:
                 liob_in_features[(tile, site)]['out'] = True
@@ -510,14 +510,6 @@ def run(
             if kind['out'] and ologic_beside(tile,
                                              site) not in configured_ologics:
                 feature = "{}.{}.OBUF_HP_BANK_GLUE".format(tile, site)
-                for line in fasm.parse_fasm_string(feature):
-                    assembler.add_fasm_line(line, glue_missing)
-            if kind['diff_in']:
-                # IBUFDS — empirically Vivado lights a 7-bit pattern in the
-                # IOB_Y0 (M-site) slot of the differential pair. Y1 is the
-                # negative-half slave and reuses the silicon defaults, so
-                # no separate Y1 rule is needed.
-                feature = "{}.IOB_Y0.IBUFDS_BANK_GLUE".format(tile)
                 for line in fasm.parse_fasm_string(feature):
                     assembler.add_fasm_line(line, glue_missing)
             if kind['out'] and site == 'IOB_Y1' and tile.startswith('LIOB18_X81'):
