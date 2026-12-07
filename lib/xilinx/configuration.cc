@@ -298,6 +298,65 @@ void Configuration<Spartan6>::createConfigurationPackage(
 }
 
 template <>
+bool Configuration<Series7>::usesDci(
+    const Frames<Series7>::Frames2Data& frames) {
+	// CFG_CENTER_MID.DCI_IN_USE: Vivado sets these bits when any I/O bank
+	// uses DCI. The column of CFG_CENTER_MID depends on the device, but it
+	// is always in bottom row 0 and has 30 frames. The few other columns
+	// of that size have no known bits at these positions.
+	constexpr uint32_t kFirstMinor = 26;
+	constexpr size_t kWord = 67;
+	constexpr uint32_t kBits = 0x7 << 23;
+	for (auto& frame : frames) {
+		const xc7series::FrameAddress& address = frame.first;
+		const bool is_first_minor =
+		    address.block_type() == xc7series::BlockType::CLB_IO_CLK &&
+		    address.is_bottom_half_rows() && address.row() == 0 &&
+		    address.minor() == kFirstMinor;
+		if (!is_first_minor) {
+			continue;
+		}
+		const bool has_30_frames =
+		    frames.count(address + 29 - kFirstMinor) &&
+		    !frames.count(address + 30 - kFirstMinor);
+		if (!has_30_frames) {
+			continue;
+		}
+		const bool dci_in_use =
+		    (frame.second.at(kWord) & kBits) == kBits &&
+		    (frames.at(address + 1).at(kWord) & kBits) == kBits;
+		if (dci_in_use) {
+			return true;
+		}
+	}
+	return false;
+}
+
+template <>
+void Configuration<Series7>::setMatchCycle(
+    Series7::ConfigurationPackage& out_packets,
+    uint32_t match_cycle) {
+	using ConfigurationRegister = Series7::ConfRegType;
+	for (auto& packet : out_packets) {
+		const bool is_cor0_write =
+		    packet->opcode() ==
+		        ConfigurationPacket<
+		            ConfigurationRegister>::Opcode::Write &&
+		    packet->address() == ConfigurationRegister::COR0 &&
+		    packet->data().size() == 1;
+		if (is_cor0_write) {
+			const uint32_t cor0 = bit_field_set<uint32_t>(
+			    packet->data()[0], 11, 9, match_cycle);
+			packet.reset(new ConfigurationPacketWithPayload<
+			             1, ConfigurationRegister>(
+			    ConfigurationPacket<
+			        ConfigurationRegister>::Opcode::Write,
+			    ConfigurationRegister::COR0, {cor0}));
+		}
+	}
+}
+
+template <>
 void Configuration<Series7>::createConfigurationPackage(
     Series7::ConfigurationPackage& out_packets,
     const PacketData& packet_data,

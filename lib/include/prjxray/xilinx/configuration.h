@@ -69,6 +69,19 @@ class Configuration {
 	    const typename Frames<ArchType>::Frames2Data& frames,
 	    absl::optional<typename ArchType::Part>& part);
 
+	// Returns whether the frames use DCI in any I/O bank. frames must have
+	// all the frames of the part. Only Series-7 has it.
+	static bool usesDci(
+	    const typename Frames<ArchType>::Frames2Data& frames);
+
+	// Sets the startup phase that waits for DCI to match, 0 to 6, or 7 not
+	// to wait, in the COR0 write that createConfigurationPackage adds.
+	// This is Vivado's BITSTREAM.STARTUP.MATCH_CYCLE. Only Series-7 has
+	// it.
+	static void setMatchCycle(
+	    typename ArchType::ConfigurationPackage& out_packets,
+	    uint32_t match_cycle);
+
 	Configuration(const typename ArchType::Part& part,
 	              std::map<typename ArchType::FrameAddress,
 	                       std::vector<uint32_t>>* frames)
@@ -129,6 +142,15 @@ void Configuration<UltraScalePlus>::createConfigurationPackage(
     UltraScalePlus::ConfigurationPackage& out_packets,
     const PacketData& packet_data,
     absl::optional<UltraScalePlus::Part>& part);
+
+template <>
+bool Configuration<Series7>::usesDci(
+    const Frames<Series7>::Frames2Data& frames);
+
+template <>
+void Configuration<Series7>::setMatchCycle(
+    Series7::ConfigurationPackage& out_packets,
+    uint32_t match_cycle);
 
 template <typename ArchType>
 typename Configuration<ArchType>::PacketData
