@@ -269,6 +269,70 @@ TEST(ConfigurationTest, DebugAndNormalBitstreamsProduceEqualConfigurations) {
 	}
 }
 
+// Returns the frames of one column, all zero except the bits of
+// CFG_CENTER_MID.DCI_IN_USE.
+static Frames<Series7>::Frames2Data DciColumn(bool is_bottom_half_rows,
+                                              uint8_t row,
+                                              uint8_t frame_count) {
+	Frames<Series7>::Frames2Data frames;
+	for (uint8_t minor = 0; minor < frame_count; ++minor) {
+		std::vector<uint32_t> words(101, 0);
+		if (minor == 26 || minor == 27) {
+			words[67] = 0x03800000;
+		}
+		frames[xc7series::FrameAddress(xc7series::BlockType::CLB_IO_CLK,
+		                               is_bottom_half_rows, row, 24,
+		                               minor)] = words;
+	}
+	return frames;
+}
+
+TEST(ConfigurationTest, UsesDciNeedsAllTheBits) {
+	EXPECT_TRUE(Configuration<Series7>::usesDci(DciColumn(true, 0, 30)));
+	EXPECT_FALSE(Configuration<Series7>::usesDci({}));
+	for (uint8_t minor = 26; minor <= 27; ++minor) {
+		for (int bit = 23; bit <= 25; ++bit) {
+			auto frames = DciColumn(true, 0, 30);
+			frames.at(xc7series::FrameAddress(
+			    xc7series::BlockType::CLB_IO_CLK, true, 0, 24,
+			    minor))[67] &= ~(1u << bit);
+			EXPECT_FALSE(Configuration<Series7>::usesDci(frames))
+			    << "minor " << int(minor) << " bit " << bit;
+		}
+	}
+}
+
+TEST(ConfigurationTest, UsesDciOnlyLooksInTheConfigurationColumn) {
+	// BRAM and DSP columns have 28 frames, and CLB columns 36.
+	EXPECT_FALSE(Configuration<Series7>::usesDci(DciColumn(true, 0, 28)));
+	EXPECT_FALSE(Configuration<Series7>::usesDci(DciColumn(true, 0, 36)));
+	// Another row, and the other half.
+	EXPECT_FALSE(Configuration<Series7>::usesDci(DciColumn(true, 1, 30)));
+	EXPECT_FALSE(Configuration<Series7>::usesDci(DciColumn(false, 0, 30)));
+}
+
+TEST(ConfigurationTest, SetMatchCycleWritesTheCor0ValuesOfVivado) {
+	// BITSTREAM.STARTUP.MATCH_CYCLE 0 to 6, and NoWait.
+	const std::vector<uint32_t> vivado_cor0{
+	    0x020031e5, 0x020033e5, 0x020035e5, 0x020037e5,
+	    0x020039e5, 0x02003be5, 0x02003de5, 0x02003fe5};
+	auto part = absl::optional<xc7series::Part>(
+	    xc7series::Part(0x1234, std::vector<xc7series::FrameAddress>{0}));
+	for (uint32_t cycle = 0; cycle < vivado_cor0.size(); ++cycle) {
+		Series7::ConfigurationPackage package;
+		Configuration<Series7>::createConfigurationPackage(
+		    package, Configuration<Series7>::PacketData(), part);
+		Configuration<Series7>::setMatchCycle(package, cycle);
+		std::vector<uint32_t> cor0;
+		for (auto& packet : package) {
+			if (packet->address() == Series7::ConfRegType::COR0) {
+				cor0.push_back(packet->data()[0]);
+			}
+		}
+		EXPECT_EQ(cor0, std::vector<uint32_t>{vivado_cor0[cycle]});
+	}
+}
+
 TEST(ConfigurationTest, CheckForPaddingFrames) {
 	std::vector<xc7series::FrameAddress> test_part_addresses = {
 	    xc7series::FrameAddress(xc7series::BlockType::CLB_IO_CLK, false, 0,

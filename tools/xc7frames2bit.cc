@@ -10,6 +10,8 @@
 #include <iomanip>
 #include <iostream>
 
+#include <absl/strings/match.h>
+#include <absl/types/optional.h>
 #include <gflags/gflags.h>
 #include <prjxray/xilinx/architectures.h>
 #include <prjxray/xilinx/bitstream_writer.h>
@@ -24,11 +26,36 @@ DEFINE_string(
     "bitstream.  Each line in the file is of the form: "
     "<frame_address> <word1>,...,<word101>.");
 DEFINE_string(output_file, "", "Write bitstream to file");
+DEFINE_string(match_cycle,
+              "Auto",
+              "Startup phase that waits for DCI to match, like Vivado's "
+              "BITSTREAM.STARTUP.MATCH_CYCLE: Auto, NoWait or 0 to 6. Auto "
+              "is 2 if the frames use DCI and NoWait if not. Series7 only.");
 DEFINE_string(architecture,
               "Series7",
               "Architecture of the provided bitstream");
 
 namespace xilinx = prjxray::xilinx;
+
+// Returns the MATCH_CYCLE field of COR0 for --match_cycle, or nothing if the
+// option is not valid.
+static absl::optional<uint32_t> parseMatchCycle(bool uses_dci) {
+	constexpr uint32_t kNoWait = 7;
+	if (absl::EqualsIgnoreCase(FLAGS_match_cycle, "Auto")) {
+		// What Vivado writes.
+		return uses_dci ? 2 : kNoWait;
+	}
+	if (absl::EqualsIgnoreCase(FLAGS_match_cycle, "NoWait")) {
+		return kNoWait;
+	}
+	const bool is_phase = FLAGS_match_cycle.size() == 1 &&
+	                      FLAGS_match_cycle[0] >= '0' &&
+	                      FLAGS_match_cycle[0] <= '6';
+	if (is_phase) {
+		return FLAGS_match_cycle[0] - '0';
+	}
+	return absl::nullopt;
+}
 
 struct Frames2BitWriter {
 	template <typename T>
@@ -95,6 +122,14 @@ struct Frames2BitWriter {
 		xilinx::Configuration<ArchType>::createConfigurationPackage(
 		    configuration_package, configuration_packet_data, part);
 
+		if constexpr (std::is_same<ArchType, xilinx::Series7>::value) {
+			const bool uses_dci =
+			    xilinx::Configuration<ArchType>::usesDci(
+			        frames.getFrames());
+			xilinx::Configuration<ArchType>::setMatchCycle(
+			    configuration_package, *parseMatchCycle(uses_dci));
+		}
+
 		// Write bitstream
 		auto bitstream_writer =
 		    xilinx::BitstreamWriter<ArchType>(configuration_package);
@@ -112,6 +147,12 @@ struct Frames2BitWriter {
 int main(int argc, char* argv[]) {
 	gflags::SetUsageMessage(argv[0]);
 	gflags::ParseCommandLineFlags(&argc, &argv, true);
+	const bool match_cycle_is_valid = parseMatchCycle(false).has_value();
+	if (!match_cycle_is_valid) {
+		std::cerr << "--match_cycle must be Auto, NoWait or 0 to 6"
+		          << std::endl;
+		return 1;
+	}
 	xilinx::Architecture::Container arch_container =
 	    xilinx::ArchitectureFactory::create_architecture(
 	        FLAGS_architecture);
