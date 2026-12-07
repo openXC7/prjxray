@@ -24,7 +24,6 @@ from collections import defaultdict
 
 from prjxray import fasm_assembler, util
 from prjxray.db import Database
-from prjxray.grid_types import GridLoc
 from prjxray.roi import Roi
 from prjxray.util import OpenSafeFile
 
@@ -249,13 +248,9 @@ def run(
 
         add_fabric_tilename_aliases(tile_to_bank, bank_to_tile, db_root, part_data)
 
-    # Resolve PUDC_B site unconditionally — we need the tile name later in the
-    # HP-bank glue walk to skip it (Vivado does not set IBUF_HP_BANK_GLUE on
-    # the PUDC_B tile even though our heuristic would).
-    pudc_b_tile_site = find_pudc_b(db) if part is not None else None
-
     if emit_pudc_b_pullup:
         pudc_b_in_use = False
+        pudc_b_tile_site = find_pudc_b(db)
 
         def check_for_pudc_b(set_feature):
             feature_callback(set_feature)
@@ -406,176 +401,6 @@ def run(
 
         if missing_features:
             raise fasm_assembler.FasmLookupError('\n'.join(missing_features))
-
-        # HP-bank (LIOB18/RIOB18) "bank-glue" auto-injection.
-        # The HP-class output buffer (OUTBUF_DCIEN) needs three driver-enable
-        # bits, and the HP-class input buffer (INBUF_DCIEN) needs one input-
-        # enable bit. Vivado emits these implicitly for every used HP-bank
-        # IOB; on HR-bank IOB33 the equivalent bits are factory-default so
-        # were never captured in upstream prjxray. For round-trip parity on
-        # virtex7 xc7vx485tffg1761-2 (HP-only) we inject the right tag
-        # whenever any IOB feature is set on an HP-bank tile, mirroring the
-        # STEPDOWN walk above.
-        glue_missing = []
-        liob_in_features = defaultdict(lambda: {'in': False, 'out': False})
-        for set_feature in set_features:
-            if set_feature.value == 0:
-                continue
-            feature = set_feature.feature
-            parts = feature.split(".")
-            if len(parts) < 3:
-                continue
-            tile = parts[0]
-            site = parts[1]
-            tag  = ".".join(parts[2:])
-            if not (tile.startswith("LIOB18") or tile.startswith("RIOB18")):
-                continue
-            if site not in ("IOB_Y0", "IOB_Y1"):
-                continue
-            # Direction heuristic. Pure ".IN" / ".IN_ONLY" indicates IBUF.
-            # ".DRIVE." is the only reliable OBUF marker — output drive
-            # strength is meaningless for inputs. ".SLEW." and ".OUT" appear
-            # on IBUF tiles too as bank-wide defaults (Vivado emits
-            # SLEW.SLOW on every unused IOB), so they would mis-classify
-            # IBUFs as IOBUFs and inject spurious OBUF_HP_BANK_GLUE bits.
-            # A differential input (".IN_DIFF") needs no glue: the 7 bits of
-            # IBUFDS_BANK_GLUE are DIFF_TERM, the 100 ohm termination of an
-            # LVDS pair, which Vivado sets only when the design asks for it.
-            if "IN_ONLY" in tag or tag.endswith(".IN") or "IBUFDISABLE" in tag:
-                liob_in_features[(tile, site)]['in'] = True
-            if ".DRIVE." in tag:
-                liob_in_features[(tile, site)]['out'] = True
-
-        # The three bits of OBUF_HP_BANK_GLUE are not the IOB's: they are
-        # OQUSED, OMUX.D1 and OSERDES.DATA_RATE_TQ.BUF of the OLOGIC in the IOI
-        # tile beside it (the two tiles share their frames), which is how an
-        # OLOGIC is set when it passes the fabric signal through to the pad.
-        # When that OLOGIC holds a cell -- an ODDR or an OSERDES, on the data or
-        # on the tristate -- the FASM configures it already, and the glue would
-        # add OMUX.D1, driving the pad from D1 around the register, and
-        # DATA_RATE_TQ.BUF, which conflicts with a registered tristate's
-        # DATA_RATE_TQ.DDR.  So a half whose OLOGIC has any feature beyond that
-        # pass-through and ZINV_T1 (the tristate passing through) gets no glue.
-        ologic_pass_through = (
-            'OQUSED', 'OMUX.D1', 'OSERDES.DATA_RATE_TQ.BUF', 'ZINV_T1')
-        configured_ologics = set()
-        for set_feature in set_features:
-            if set_feature.value == 0:
-                continue
-            parts = set_feature.feature.split(".")
-            if len(parts) < 3 or not parts[1].startswith("OLOGIC_Y"):
-                continue
-            if ".".join(parts[2:]) in ologic_pass_through:
-                continue
-            configured_ologics.add((parts[0], parts[1]))
-
-        grid = db.grid()
-
-        def ologic_beside(tile, site):
-            # The IOI tile is the IOB tile's neighbour on the fabric side, in
-            # the same grid row, and IOB_Yn pairs with OLOGIC_Yn.
-            loc = grid.loc_of_tilename(tile)
-            step = 1 if tile.startswith("LIOB18") else -1
-            ioi_loc = GridLoc(loc.grid_x + step, loc.grid_y)
-            if not grid.is_populated(ioi_loc):
-                return None
-            return grid.tilename_at_loc(ioi_loc), "OLOGIC_Y" + site[-1]
-
-        # PUDC_B's tile already gets its own IN/IN_ONLY/PULLUP/SLEW features
-        # injected above; do NOT also fire the IBUF_HP_BANK_GLUE rule on it.
-        # Empirically (Vivado-built rst_to_led ref) the PUDC_B tile does not
-        # carry the bank-glue bit because the pullup is a "virtual" tie,
-        # not a real IBUF placement.
-        pudc_b_tile_name = pudc_b_tile_site[0] if pudc_b_tile_site else None
-        for (tile, site), kind in liob_in_features.items():
-            if tile == pudc_b_tile_name:
-                continue
-            # Both IOB_Y0 (master) and IOB_Y1 (slave) sites have HP_BANK_GLUE
-            # patterns now. The Y1 OBUF rule was derived from the counter
-            # design (LIOB18 tiles with two driving OBUFs) — Vivado emits an
-            # extra 3 bits at rel 30_041 / 32_016 / 33_061 when Y1 has a
-            # ".DRIVE." feature in addition to Y0.
-            if kind['in']:
-                feature = "{}.{}.IBUF_HP_BANK_GLUE".format(tile, site)
-                for line in fasm.parse_fasm_string(feature):
-                    assembler.add_fasm_line(line, glue_missing)
-            if kind['out'] and ologic_beside(tile,
-                                             site) not in configured_ologics:
-                feature = "{}.{}.OBUF_HP_BANK_GLUE".format(tile, site)
-                for line in fasm.parse_fasm_string(feature):
-                    assembler.add_fasm_line(line, glue_missing)
-
-        # GFAN0 T-tie root glue. When the design has an OBUF whose T
-        # input must be tied to GND through general routing (e.g. an
-        # IBUF→OBUF passthrough where no SLICE FF Q drives the OBUF),
-        # Vivado emits INT_L_X62Y73.GFAN0.GND_WIRE / .IMUX_L33.GFAN0
-        # FASM features AND lights one extra silicon bit at
-        # INT_L_X62Y83 minor 26 bit 18 — the "this GFAN tie route is
-        # in use" marker for the col-62 routing spine. Only the c=62
-        # column has been observed needing this glue (the counter
-        # designs use FF-driven OBUFs and route GFAN0 through other
-        # columns without triggering an analogous bit). The rule fires
-        # only when an X62-column GFAN0.GND_WIRE feature appears.
-        x62_gfan_tile = None
-        for set_feature in set_features:
-            if set_feature.value == 0:
-                continue
-            feat = set_feature.feature
-            if not feat.startswith('INT_L_X62'):
-                continue
-            if 'GFAN0.GND_WIRE' in feat:
-                # The mirror tile (Y+10) gets the glue bit. For
-                # INT_L_X62Y73 → INT_L_X62Y83.
-                tile = feat.split('.')[0]
-                import re as _re
-                m = _re.match(r'(INT_L_X(\d+))Y(\d+)', tile)
-                if m:
-                    x62_gfan_tile = 'INT_L_X{}Y{}'.format(m.group(2), int(m.group(3)) + 10)
-                break
-
-        if x62_gfan_tile:
-            feature = '{}.GFAN_TIE_ROOT_GLUE'.format(x62_gfan_tile)
-            for line in fasm.parse_fasm_string(feature):
-                assembler.add_fasm_line(line, glue_missing)
-
-        # HCLK_L per-BUFRCLK-channel "active" markers. Empirically Vivado
-        # sets one extra bit per HCLK_L tile per BUFR channel in use, at
-        # minor 1 bit 28+ch. Only BUFRCLK3 is observed today (the
-        # counter_sw_bufr design); when a kintex7 → virtex7 comparison
-        # design that uses BUFRCLK0/1/2 is built we can add those analogues
-        # to segbits_hclk_l.db with bits 01_28 / 01_29 / 01_30 respectively.
-        hclkl_bufrclk_seen = {}  # (hclkl_tile) -> set of channel-ids in use
-        for set_feature in set_features:
-            if set_feature.value == 0:
-                continue
-            feat = set_feature.feature
-            parts = feat.split('.')
-            if len(parts) < 3:
-                continue
-            if not parts[0].startswith('HCLK_L'):
-                continue
-            # HCLK_L_X..Y...HCLK_LEAF_CLK_B_TOP/BOTL[0-5].HCLK_CK_BUFRCLK[0-3]
-            tag = '.'.join(parts[2:])
-            if 'HCLK_CK_BUFRCLK' not in tag:
-                continue
-            ch = tag.rsplit('HCLK_CK_BUFRCLK', 1)[1]
-            if ch.isdigit():
-                hclkl_bufrclk_seen.setdefault(parts[0], set()).add(int(ch))
-
-        for hclkl_tile, channels in hclkl_bufrclk_seen.items():
-            for ch in channels:
-                if ch != 3:
-                    # Only BUFRCLK3 has segbits data so far; skip rest
-                    # silently so the partial rule doesn't error.
-                    continue
-                feature = '{}.HCLK_LEAF_BUFRCLK{}_ACTIVE'.format(hclkl_tile, ch)
-                for line in fasm.parse_fasm_string(feature):
-                    assembler.add_fasm_line(line, glue_missing)
-
-        # glue_missing entries indicate the segbits don't carry the rule yet
-        # (e.g. partially-built database); fall through silently rather than
-        # erroring, so this auto-injection is a no-op on databases that
-        # haven't been bank-glue-annotated.
 
     frames = assembler.get_frames(sparse=sparse)
 
