@@ -220,12 +220,12 @@ CLBLM_L_X10Y102.SLICEM_X0.SRUSEDMUX 1
         self.assertEqual(bits, {(0x00421026, 21, 30), (0x00421027, 18, 1)})
 
     def test_hp_output_leaves_other_pads_alone(self):
-        '''An output on LIOB18_X81Y12 sets bits in its own words only'''
+        '''An output on LIOB18_X81Y12 sets the bits of its drive and no others'''
         bits = frm2bits(
             self.fasm2frames(
                 'LIOB18_X81Y12.IOB_Y1.LVCMOS15_LVCMOS18.DRIVE.I12_I16_I2_I4_I6_I8\n'
             ))
-        self.assertLessEqual({word for _, word, _ in bits}, {22, 23, 24, 25})
+        self.assertEqual(bits, {(0x00421026, 23, 0), (0x00421026, 23, 2)})
 
     def test_unknown_tile(self):
         '''A tile missing from the part is a lookup error, not a KeyError'''
