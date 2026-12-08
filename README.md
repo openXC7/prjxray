@@ -312,7 +312,7 @@ The work spans four sibling branches on the openXC7 GitHub:
   - `LIOB18.IOB_Y0.IBUF_HP_BANK_GLUE` (1 bit)
   - `LIOB18.IOB_Y0.OBUF_HP_BANK_GLUE` (3 bits)
   - `LIOB18.IOB_Y1.OBUF_HP_BANK_GLUE` (3 bits)
-  - `RIOB18.IOB_Y0.IBUFDS_BANK_GLUE` (7 bits, LVDS pair root)
+  - `RIOB18.IOB_Y0.IBUFDS_BANK_GLUE` (7 bits, the `DIFF_TERM` of an LVDS pair)
   - `INT_L.IOB_COL_OBUF_CASCADE_Y1` (3 bits, Y1 OBUF column carry)
   - `INT_L.IOB_COL_BANK_ACTIVE` (3 bits, bank-active marker)
   - `INT_L.GFAN_TIE_ROOT_GLUE` (1 bit, OBUF T-tie GND routing)
@@ -320,11 +320,11 @@ The work spans four sibling branches on the openXC7 GitHub:
   - Plus 14 silicon-default bits added as IOB18 `default` entries (`PUDC_B`
     cascade, DCI cascade, slew/drive defaults Vivado emits unconditionally).
 - **`prjxray/fasm2frames.py` bank-glue auto-inject** — direction-aware
-  walk over the FASM stream classifies each LIOB18 site as input / output /
-  diff-input from feature names (`IN_ONLY`, `.IN`, `IBUFDISABLE` → in;
-  `.DRIVE.` → out; `IN_DIFF` → diff_in) and injects the matching glue
-  features before frame assembly. `PUDC_B` template emission rewritten for
-  HP-bank IOSTANDARDs (10 features cover Y0 + Y1 default state). The
+  walk over the FASM stream classifies each LIOB18 site as input / output
+  from feature names (`IN_ONLY`, `.IN`, `IBUFDISABLE` → in; `.DRIVE.` → out)
+  and injects the matching glue features before frame assembly. A
+  differential input (`IN_DIFF`) gets none. `PUDC_B` template emission
+  rewritten for HP-bank IOSTANDARDs (10 features cover Y0 + Y1 default state). The
   `pudc_b_tile_site` is resolved unconditionally so the HP-bank walk skips it.
 - **11 fuzzers patched** for HP-bank / virtex7-grid awareness:
   - `037-iob18-pips` — left-side mirror sites (LIOI / LIOI_TBYTESRC /
@@ -397,10 +397,10 @@ nextpnr-xilinx assumptions that broke at scale.
     and **always** appears in the bitstream with 10 silicon-default features,
     even when the user never references it. We now emit those features
     unconditionally from `fasm2frames.py`.
-  - **IBUFDS pair root.** A differential IBUFDS uses the Master IOB
-    (`Y0`) as the live pin and emits 7 silicon-enable bits there
-    (`RIOB18.IOB_Y0.IBUFDS_BANK_GLUE`). The Slave (`Y1`) stays in default
-    state. Without these the LVDS receiver does not enable.
+  - **Not one of them: `RIOB18.IOB_Y0.IBUFDS_BANK_GLUE`.** Its 7 bits are
+    `DIFF_TERM`, the 100 Ω termination of an LVDS pair, and not an enable of
+    the receiver: Vivado sets them only when the design asks for `DIFF_TERM`,
+    and `fasm2frames.py` does not add them.
   - Heuristic gotcha: our first cut classified OBUFs by `.SLEW.`; that gave
     false positives because Vivado emits `SLEW.SLOW` on default-state IBUFs
     too. The reliable OBUF marker is `.DRIVE.`.
