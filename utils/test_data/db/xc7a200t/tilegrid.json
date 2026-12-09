@@ -252,6 +252,46 @@
         "prohibited_sites": [],
         "type": "HCLK_IOI3"
     },
+    "INT_L_X32Y49": {
+        "bits": {
+            "CLB_IO_CLK": {
+                "baseaddr": "0x00421000",
+                "frames": 28,
+                "offset": 99,
+                "words": 2
+            }
+        },
+        "grid_x": 84,
+        "grid_y": 313,
+        "pin_functions": {},
+        "sites": {
+            "TIEOFF_X35Y49": "TIEOFF"
+        },
+        "prohibited_sites": [],
+        "type": "INT_L"
+    },
+    "LIOB18_X81Y12": {
+        "bits": {
+            "CLB_IO_CLK": {
+                "baseaddr": "0x00421000",
+                "frames": 42,
+                "offset": 22,
+                "words": 4
+            }
+        },
+        "grid_x": 81,
+        "grid_y": 352,
+        "pin_functions": {
+            "IOB_X0Y11": "IO_L19N_T3_VREF_13",
+            "IOB_X0Y12": "IO_L19P_T3_13"
+        },
+        "sites": {
+            "IOB_X0Y11": "IOB18S",
+            "IOB_X0Y12": "IOB18M"
+        },
+        "prohibited_sites": [],
+        "type": "LIOB18"
+    },
     "LIOB18_X1Y10": {
         "bits": {
             "CLB_IO_CLK": {
