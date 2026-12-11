@@ -85,10 +85,16 @@ explain every tile of every specimen.
 
 ## Gate and publishing
 
-`make gate` fails unless every forced route took its input, the R tiles'
-rows are exactly those of `gate_rows.txt`, and every tile type has its 14
-rows. `make pushdb` runs the gate, merges the four new segbits files, and
-removes the route-through pips from the ppips files.
+`make gate` fails unless every route of `routes.txt` has its own `ok=1`
+record in `forced_check.txt` (`check_routes.py`), the rows of
+both the R and the L tiles are exactly those of `gate_rows.txt` (the L
+tiles have the same layout), and every tile type has its 14 rows.
+`gate_rows.txt` holds all 14: those measured on the R tiles by forcing
+each input, and the other inputs of PHASER_IN D (UPPER_B) and A
+(LOWER_T), checked against routes Vivado 2026.1 made on an xc7a35t and an
+xc7a200t, which decode to these rows with no unknown bit. `make pushdb`
+runs the gate, merges the four new segbits files, and removes the
+route-through pips from the ppips files.
 
 ## Not covered
 
