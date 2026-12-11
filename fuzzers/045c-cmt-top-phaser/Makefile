@@ -30,9 +30,10 @@ database: $(addprefix build/segbits_,$(addsuffix .db,$(TILES)))
 build/segbits_%.db: $(SPECIMENS_OK)
 	python3 $(FUZDIR)/solve_rows.py $* $@ build/$*.notes.txt $(SPECIMENS)
 
-# Every forced route must have taken its mux input, and the R tiles' rows
-# must be the ones measured by forcing each input (gate_rows.txt). Every
-# tile type must have its 14 rows.
+# Every forced route must have taken its mux input, and the rows must be
+# the ones measured by forcing each input on the R tiles (gate_rows.txt);
+# the L tiles have the same layout and must give the same rows. Every tile
+# type must have its 14 rows.
 gate: database
 	! grep -h 'ok=0' $(addsuffix /forced_check.txt,$(SPECIMENS))
 	while read -r t row; do \

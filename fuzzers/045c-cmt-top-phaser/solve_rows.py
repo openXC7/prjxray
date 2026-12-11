@@ -25,10 +25,11 @@ input 0" sets none. So the rows are read off the specimens instead:
 
 Nothing is written, and the script fails, unless every route-through and
 every input of interest (all but DQS_TO_PHASER, which these specimens
-never drive) was seen in at least MIN_SEEN tiles, no bit belongs to two
-PHASER_INs, at most one input has an empty row, and every tile of every
-specimen is explained: for each PHASER_IN, the bits of its rows that are
-set are exactly the rows of its route-through and of the input it took.
+never drive) was seen in at least MIN_SEEN tiles, every route-through has
+bits, no bit belongs to two PHASER_INs, at most one input has an empty
+row, and every tile of every specimen is explained: for each PHASER_IN,
+the bits of its rows that are set are exactly the rows of its
+route-through and of the input it took.
 
 Usage: solve_rows.py SEGDATA_NAME OUT NOTES SPECIMEN_DIR...
 """
@@ -102,6 +103,9 @@ def main():
         cand = set().union(*[s["bits"] for s in have]) - set().union(
             *[s["bits"] for s in segs if s["tags"].get(rt) == 0])
         rt_row = set.intersection(*[s["bits"] for s in have]) & cand
+        if not rt_row:
+            errors.append("{}: no bits for the route-through".format(rt))
+            continue
         rows[rt] = rt_row
         empty = []
         mux_bits = set()
