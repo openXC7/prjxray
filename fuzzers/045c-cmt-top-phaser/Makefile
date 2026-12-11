@@ -31,10 +31,12 @@ build/segbits_%.db: $(SPECIMENS_OK)
 	python3 $(FUZDIR)/solve_rows.py $* $@ build/$*.notes.txt $(SPECIMENS)
 
 # Every forced route must have taken its mux input (its own ok=1 record
-# in the specimen's forced_check.txt, check_routes.py), and the rows must
-# be the ones measured by forcing each input on the R tiles
-# (gate_rows.txt); the L tiles have the same layout and must give the same
-# rows. Every tile type must have its 14 rows.
+# in the specimen's forced_check.txt, check_routes.py), and every row must
+# be the one in gate_rows.txt: the inputs of PHASER_IN C (UPPER_B), of B
+# and two of A (LOWER_T) and the route-throughs measured by forcing each
+# input on the R tiles, the other inputs checked against Vivado's routes
+# on an xc7a35t and an xc7a200t; the L tiles have the same layout and must
+# give the same rows. Every tile type must have its 14 rows.
 gate: database
 	python3 $(FUZDIR)/check_routes.py $(SPECIMENS)
 	while read -r t row; do \
