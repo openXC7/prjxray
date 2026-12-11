@@ -30,17 +30,13 @@ database: $(addprefix build/segbits_,$(addsuffix .db,$(TILES)))
 build/segbits_%.db: $(SPECIMENS_OK)
 	python3 $(FUZDIR)/solve_rows.py $* $@ build/$*.notes.txt $(SPECIMENS)
 
-# Every forced route must have taken its mux input (an ok=1 line in the
-# specimen's forced_check.txt for each line of its routes.txt), and the
-# rows must be the ones measured by forcing each input on the R tiles
+# Every forced route must have taken its mux input (its own ok=1 record
+# in the specimen's forced_check.txt, check_routes.py), and the rows must
+# be the ones measured by forcing each input on the R tiles
 # (gate_rows.txt); the L tiles have the same layout and must give the same
 # rows. Every tile type must have its 14 rows.
 gate: database
-	for s in $(SPECIMENS); do \
-		n=$$(grep -c . $$s/routes.txt); \
-		k=$$(grep -c ' ok=1$$' $$s/forced_check.txt); \
-		test "$$n" -gt 0 && test "$$k" = "$$n" || { echo "gate: $$s: $$k of $$n forced routes took their input"; exit 1; }; \
-	done
+	python3 $(FUZDIR)/check_routes.py $(SPECIMENS)
 	while read -r t row; do \
 		grep -qxF -- "$$row" build/segbits_$$t.db || { echo "gate: missing in $$t: $$row"; exit 1; }; \
 	done < $(FUZDIR)/gate_rows.txt

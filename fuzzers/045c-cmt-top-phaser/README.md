@@ -85,7 +85,8 @@ explain every tile of every specimen.
 
 ## Gate and publishing
 
-`make gate` fails unless every forced route took its input, the rows of
+`make gate` fails unless every route of `routes.txt` has its own `ok=1`
+record in `forced_check.txt` (`check_routes.py`), the rows of
 both the R and the L tiles are exactly those of `gate_rows.txt` (measured
 on the R tiles; the L tiles have the same layout), and every tile type has
 its 14 rows. `make pushdb` runs the gate, merges the four new segbits
