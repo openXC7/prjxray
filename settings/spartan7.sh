@@ -30,6 +30,22 @@ xc7s25*)
     export XRAY_ROI_GRID_Y1="0"
     export XRAY_ROI_GRID_Y2="51"
     ;;
+xc7s6*|xc7s15*)
+    # xc7s6 and xc7s15 are one die: SLICE X0..X39 over Y0..Y49 (a single
+    # clock-region row), one BRAM and one DSP column.  Only the tilegrid
+    # fields are settled (they were checked against Vivado and a decoded
+    # bitstream); XRAY_ROI and the ROI_GRID values below follow the xc7s25
+    # recipe for the first clock-region row and have not been run through the
+    # fuzzers that read them.
+    export XRAY_ROI_TILEGRID="SLICE_X0Y0:SLICE_X39Y49 RAMB18_X0Y0:RAMB18_X0Y19 RAMB36_X0Y0:RAMB36_X0Y9 DSP48_X0Y0:DSP48_X0Y19"
+    export XRAY_EXCLUDE_ROI_TILEGRID=""
+    export XRAY_IOI3_TILES="LIOI3_X0Y9 RIOI3_X27Y9"
+    export XRAY_ROI="SLICE_X0Y0:SLICE_X15Y49 RAMB18_X0Y0:RAMB18_X0Y19 RAMB36_X0Y0:RAMB36_X0Y9 DSP48_X0Y0:DSP48_X0Y19 IOB_X0Y0:IOB_X0Y49"
+    export XRAY_ROI_GRID_X1="10"
+    export XRAY_ROI_GRID_X2="50"
+    export XRAY_ROI_GRID_Y1="0"
+    export XRAY_ROI_GRID_Y2="51"
+    ;;
 xc7s75*|xc7s100*)
     # xc7s75 and xc7s100 are the same die: SLICE X0..X85 over Y0..Y199,
     # 3 BRAM and 2 DSP columns spanning the full height.
@@ -43,7 +59,7 @@ xc7s75*|xc7s100*)
     export XRAY_ROI_GRID_Y2="51"
     ;;
 *)
-    # xc7s50 (and the xc7s6/xc7s15 proxies, which have no fabric of their own).
+    # xc7s50.
     # All CLB's in part, all BRAM's in part, all DSP's in part.
     # tcl queries IOB => don't bother adding
     export XRAY_ROI_TILEGRID="SLICE_X0Y0:SLICE_X65Y99 SLICE_X0Y100:SLICE_X57Y149 RAMB18_X0Y0:RAMB18_X1Y59 RAMB36_X0Y0:RAMB36_X1Y29 RAMB18_X2Y0:RAMB18_X2Y39 RAMB36_X2Y0:RAMB36_X2Y19 DSP48_X0Y0:DSP48_X1Y59"
