@@ -7,7 +7,13 @@
 #
 # SPDX-License-Identifier: ISC
 export XRAY_DATABASE="spartan7"
-export XRAY_PART="${XRAY_PART:-xc7s25csga324-1}"
+# Keep an XRAY_PART that is already a Spartan-7 part; anything else (unset,
+# or left over from another family's settings) falls back to the default.
+case "${XRAY_PART:-}" in
+    xc7s*) ;;
+    *) XRAY_PART="xc7s25csga324-1" ;;
+esac
+export XRAY_PART
 export XRAY_ROI_FRAMES="0x00000000:0xffffffff"
 
 # The fabric geometry below is per device, not per family: xc7s25 is a
