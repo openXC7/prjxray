@@ -7,7 +7,7 @@
 #
 # SPDX-License-Identifier: ISC
 export XRAY_DATABASE="spartan7"
-export XRAY_PART="xc7s25csga324-1"
+export XRAY_PART="${XRAY_PART:-xc7s25csga324-1}"
 export XRAY_ROI_FRAMES="0x00000000:0xffffffff"
 
 # The fabric geometry below is per device, not per family: xc7s25 is a
