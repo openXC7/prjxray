@@ -29,7 +29,7 @@ def gen_sites():
 
         for site_name, site_type in gridinfo.sites.items():
             if site_type in ['BSCAN', 'CAPTURE', 'ICAP', 'USR_ACCESS',
-                             'STARTUP', 'FRAME_ECC', 'DCIRESET']:
+                             'STARTUP', 'FRAME_ECC', 'DCIRESET', 'DNA_PORT']:
                 if site_name not in 'ICAP_X0Y0':
                     yield site_name, site_type
 
@@ -49,6 +49,13 @@ def write_csv_params(params):
 NO_ICAP_SPECIMENS = {25, 26}
 
 
+# The odd specimens place a DNA_PORT, the even ones leave it out, so
+# generate.py can solve DNA_PORT.IN_USE.  It draws no random number, so the
+# other sites keep the parameters they had.
+def dna_port_present():
+    return int(os.getenv("SEEDN")) % 2 == 1
+
+
 def generate_params():
     bscan_already_on = False
     icap_already_on = False
@@ -61,6 +68,9 @@ def generate_params():
         if wants_an_icap:
             p["ICAP_WIDTH"] = verilog.quote(
                 random.choice(["X32", "X8", "X16"]))
+        elif site_type == "DNA_PORT":
+            if not dna_port_present():
+                continue
         elif site_type in "BSCAN" and not bscan_already_on:
             p["JTAG_CHAIN"] = random.randint(1, 4)
             bscan_already_on = True
@@ -100,6 +110,7 @@ def generate_netlist(params):
     startup_on = False
     frame_ecc_on = False
     dcireset_on = False
+    dna_port_on = False
     luts = lut_maker.LutMaker()
     verilog.top_harness(DIN_N, DOUT_N)
     print(
@@ -128,6 +139,8 @@ module roi(input clk, input [%d:0] din, output [%d:0] dout);''' %
             any_icap = True
         elif param["site_type"] in ["CAPTURE"]:
             capture_on = True
+        elif param["site_type"] == "DNA_PORT":
+            dna_port_on = True
         elif param["site_type"] in ["STARTUP"]:
             startup_on = True
         elif param["site_type"] in ["FRAME_ECC"]:
@@ -296,6 +309,23 @@ module mod_FRAME_ECC (input [7:0] din, output [7:0] dout, input clk);
     .SYNDROME(),
     .SYNDROMEVALID(),
     .SYNWORD()
+    );
+endmodule
+''')
+
+    if dna_port_on:
+        print(
+            '''
+module mod_DNA_PORT (input [7:0] din, output [7:0] dout, input clk);
+    parameter LOC = "DNA_PORT_X0Y0";
+
+    (* KEEP, DONT_TOUCH, LOC=LOC *)
+    DNA_PORT DNA_PORT_inst (
+    .DOUT(dout[0]),
+    .CLK(clk),
+    .DIN(din[0]),
+    .READ(din[1]),
+    .SHIFT(din[2])
     );
 endmodule
 ''')
