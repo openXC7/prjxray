@@ -89,7 +89,7 @@ def process_features_sets(iostandard_lines):
                 enum = feature_parts[4]
                 sites[key][group][(iostandard, enum)] = bits
             elif group in ['IN', 'IN_DIFF', 'IN_ONLY', 'IN_USE', 'OUT',
-                           'STEPDOWN', 'ZIBUF_LOW_PWR']:
+                           'STEPDOWN', 'ZIBUF_LOW_PWR', 'DIFF_TERM']:
                 sites[key][group][(iostandard, None)] = bits
             else:
                 assert False, group
@@ -158,6 +158,19 @@ def process_features_sets(iostandard_lines):
             elif sites[site]['IN_DIFF'][(iostandard, enum)]:
                 sites[site]['IN_DIFF'][(iostandard, enum)] |= \
                         sites[site]['IN'][(iostandard, enum)]
+
+    # DIFF_TERM sets bits that IN_ONLY would otherwise clear (they are also
+    # output DRIVE bits): an input with DIFF_TERM is still an input only.  An
+    # output of the same IOSTANDARD sets them too, with its OUT bits, which
+    # DIFF_TERM requires clear.
+    for key in sites:
+        if 'DIFF_TERM' not in sites[key]:
+            continue
+        site, _ = key
+        for (iostandard, _), bits in sites[key]['DIFF_TERM'].items():
+            out_bits = sites[key]['OUT'][(iostandard, None)]
+            common_bits[(site, 'IN_ONLY')] -= bits
+            common_bits[(site, 'DIFF_TERM')] |= out_bits
 
     for site, iostd_type in sites:
         del sites[(site, iostd_type)]['IN_USE']
