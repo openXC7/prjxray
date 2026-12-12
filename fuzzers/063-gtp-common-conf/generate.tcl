@@ -19,6 +19,8 @@ proc run {} {
     set_property IS_ENABLED 0 [get_drc_checks {REQP-48}]
     set_property IS_ENABLED 0 [get_drc_checks {REQP-47}]
     set_property IS_ENABLED 0 [get_drc_checks {REQP-1619}]
+    # GTGREFCLK, a fabric reference clock, is "reserved for test purposes".
+    set_property IS_ENABLED 0 [get_drc_checks {REQP-49}]
 
     place_design
     route_design
