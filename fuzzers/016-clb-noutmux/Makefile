@@ -5,11 +5,11 @@
 # https://opensource.org/licenses/ISC
 #
 # SPDX-License-Identifier: ISC
-# Specimen count
-# top.py fixes random.seed(0), so every specimen is the same design
-# (#113). Two are still needed: segmatch runs with -m 2, and with one
-# specimen the tags set in it once fall below that and the rows change.
-N := 2
+# Specimen count. Each specimen is a new random design: from three on
+# the rows stop changing (#113). The ?OUTMUX.O5 rows still lack the bit
+# they share with F7/F8 on Vivado versions that can't place MUXF7/MUXF8
+# here (#114); more specimens don't change that.
+N := 3
 
 # A grep regex for SLICEM features to be skipped for SLICELs
 SLICEM_FEATURES ?= "DOUTMUX.MC31"
