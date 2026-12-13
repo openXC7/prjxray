@@ -5,6 +5,8 @@
 # https://opensource.org/licenses/ISC
 #
 # SPDX-License-Identifier: ISC
-N := 10
+# Each specimen is a new random design. One already gives every row
+# (#113).
+N := 1
 SEGMATCH_ARGS =-m 2 -M 2 -c 1
 include ../clb.mk

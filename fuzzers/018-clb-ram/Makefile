@@ -5,9 +5,9 @@
 # https://opensource.org/licenses/ISC
 #
 # SPDX-License-Identifier: ISC
-# top.py fixes random.seed(0), so every specimen is the same design and
-# more than one adds nothing (#113).
-N := 1
+# Each specimen is a new random design. From five on the rows stop
+# changing (#113).
+N := 5
 SLICEL ?= N
 include ../clb.mk
 

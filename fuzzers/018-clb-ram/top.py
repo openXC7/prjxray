@@ -26,7 +26,7 @@ Note: LUT6 was added to try to simplify reduction, although it might not be need
 '''
 
 import os, random
-random.seed(0)
+random.seed(int(os.getenv("SEED"), 16))
 from prjxray import util
 from prjxray import verilog
 
