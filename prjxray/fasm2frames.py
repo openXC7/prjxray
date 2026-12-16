@@ -449,7 +449,24 @@ def run(
 
     assembler.parse_fasm_filename(filename_in, extra_features=extra_features)
 
-    if emit_pudc_b_pullup and not pudc_b_in_use and pudc_b_tile_site is not None:
+    emit_pudc_b = (
+        emit_pudc_b_pullup and not pudc_b_in_use
+        and pudc_b_tile_site is not None)
+    if emit_pudc_b:
+        # Vivado writes nothing on the PUDC_B IOB when no IO of its bank is
+        # used, unless CONFIG_VOLTAGE gives the bank's voltage. That setting
+        # isn't in the FASM, so follow Vivado's default and skip it.
+        pudc_b_bank = tile_to_bank.get(pudc_b_tile_site[0])
+        if pudc_b_bank is not None and not any(
+                f.value != 0 and "IOB" in f.feature.split('.')[0]
+                and tile_to_bank.get(f.feature.split('.')[0]) == pudc_b_bank
+                for f in set_features):
+            print(
+                "INFO: PUDC_B's bank {} has no used IO, so no PUDC_B "
+                "pull-up is written".format(pudc_b_bank))
+            emit_pudc_b = False
+
+    if emit_pudc_b:
         # Enable IN-only and PULLUP on the PUDC_B IOB (and the partner site's
         # defaults if the design doesn't use it), with the first template
         # whose features all exist for this tile type.
@@ -460,7 +477,6 @@ def run(
             f.value != 0
             and f.feature.startswith('{}.{}.'.format(tile, partner))
             for f in set_features)
-        pudc_b_bank = tile_to_bank.get(tile)
         stepdown = pudc_b_bank is not None and any(
             f.value != 0 and "STEPDOWN" in f.feature
             and tile_to_bank.get(f.feature.split('.')[0]) == pudc_b_bank
