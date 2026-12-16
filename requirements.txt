@@ -10,7 +10,6 @@ pytest
 pytest-runner
 pyyaml
 scipy>=1.2.1
-simplejson
 sympy
 textx
 yapf==0.24.0

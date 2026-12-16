@@ -11,7 +11,7 @@
 import os.path
 import threading
 import pathlib
-import simplejson as json
+import json
 from prjxray import grid
 from prjxray import tile
 from prjxray import tile_segbits
