@@ -461,7 +461,7 @@ def run(
                 f.value != 0 and "IOB" in f.feature.split('.')[0]
                 and tile_to_bank.get(f.feature.split('.')[0]) == pudc_b_bank
                 for f in set_features):
-            print(
+            eprint(
                 "INFO: PUDC_B's bank {} has no used IO, so no PUDC_B "
                 "pull-up is written".format(pudc_b_bank))
             emit_pudc_b = False
