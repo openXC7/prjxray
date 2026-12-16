@@ -152,7 +152,7 @@ def add_fabric_tilename_aliases(tile_to_bank, bank_to_tile, db_root, part_data):
             bank_to_tile[bank].add(fabric_tile)
             replaced += 1
     if added:
-        print(
+        eprint(
             "INFO: added {} fabric/package tile-name alias(es) to "
             "tile_to_bank ({} also replaced in bank_to_tile)"
             .format(added, replaced))
@@ -527,7 +527,7 @@ def run(
                 if "STEPDOWN" in tag:
                     bank = tile_to_bank.get(tile)
                     if bank is None:
-                        print("WARNING: skipping STEPDOWN for unmapped tile:", tile)
+                        eprint("WARNING: skipping STEPDOWN for unmapped tile:", tile)
                         continue
                     stepdown_banks.add(bank)
                     stepdown_tags[bank].add(tag)
