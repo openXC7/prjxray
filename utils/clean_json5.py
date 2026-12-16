@@ -14,7 +14,7 @@ import sys
 
 
 def main():
-    json.dump(pyjson5.load(sys.stdin), sys.stdout, indent=2)
+    json.dump(pyjson5.load(sys.stdin), sys.stdout, indent=2, allow_nan=False)
 
 
 if __name__ == "__main__":
