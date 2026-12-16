@@ -94,13 +94,13 @@ def add_tile_bits(
 
     # Extract the information about the maximal number of frames from the part's json
     max_frames = tile_frames.get_tile_frames(baseaddr)
+    # If frames count is None then use the maximum
+    if frames is None:
+        frames = max_frames
     if frames > max_frames:
         print(
             "Warning: The number of frames for base address {} specified for the tile {} ({}) exceeds the maximum allowed value ({}). Falling back to the maximum value."
             .format(hex(baseaddr), tile_name, frames, max_frames))
-        frames = max_frames
-    # If frames count is None then use the maximum
-    if frames is None:
         frames = max_frames
 
     assert offset <= 100, (tile_name, offset)

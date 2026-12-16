@@ -98,35 +98,37 @@ def run(fn_in, fn_out, verbose=False):
     database = json.load(open(fn_in, "r"))
 
     # Load a map of sites to base addresses
-    # Need to figure out the
-    # FIXME: generate frames from part file (or equivilent)
-    # See https://github.com/SymbiFlow/prjxray/issues/327
+    # A frame count of None means "the whole configuration column": add_tile_bits()
+    # then takes the column's frame_count from the part's part.json. Only tiles
+    # that use fewer frames than their column keep an explicit count: the INT
+    # tiles and the GTP tiles (the GTP_*_MID tiles of xc7a200t sit in a
+    # 36-frame column but use 32 frames).
     # FIXME: generate words from pitch
     int_frames, int_words = localutil.get_int_params()
     tdb_fns = [
-        ("iob", 42, 4),
-        ("iob18", 42, 4),
-        ("ioi", 42, 4),
-        ("ioi18", 42, 4),
-        ("mmcm", 30, 49),
-        ("pll", 30, 27),
-        ("monitor", 30, 101),
-        ("bram", 28, 10),
-        ("bram_block", 128, 10),
-        ("clb", 36, 2),
-        ("cfg", 30, 101),
-        ("dsp", 28, 10),
-        ("clk_hrow", 30, 18),
-        ("clk_bufg", 30, 8),
-        ("hclk_cmt", 30, 10),
-        ("cmt_upper_b", 30, 19),
-        ("cmt_lower_t", 30, 19),
-        ("hclk_ioi", 42, 1),
-        ("pcie", 36, 101),
+        ("iob", None, 4),
+        ("iob18", None, 4),
+        ("ioi", None, 4),
+        ("ioi18", None, 4),
+        ("mmcm", None, 49),
+        ("pll", None, 27),
+        ("monitor", None, 101),
+        ("bram", None, 10),
+        ("bram_block", None, 10),
+        ("clb", None, 2),
+        ("cfg", None, 101),
+        ("dsp", None, 10),
+        ("clk_hrow", None, 18),
+        ("clk_bufg", None, 8),
+        ("hclk_cmt", None, 10),
+        ("cmt_upper_b", None, 19),
+        ("cmt_lower_t", None, 19),
+        ("hclk_ioi", None, 1),
+        ("pcie", None, 101),
         ("gtp_common", 32, 101),
         ("gtp_channel", 32, 22),
-        ("gtx_common", 32, 101),
-        ("gtx_channel", 32, 22),
+        ("gtx_common", None, 101),
+        ("gtx_channel", None, 22),
         ("clb_int", int_frames, int_words),
         ("iob_int", int_frames, int_words),
         ("iob18_int", int_frames, int_words),
