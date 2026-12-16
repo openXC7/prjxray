@@ -20,7 +20,7 @@ SLICE_X11Y149. SLICE_X10Y149 becomes X0Y0 and SLICE_X11Y149 becomes X1Y0.
 
 from __future__ import print_function
 import json
-import json5
+import pyjson5 as json5
 import re
 import sys
 import copy

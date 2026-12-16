@@ -29,7 +29,6 @@ setuptools.setup(
         'intervaltree',
         'numpy',
         'pyyaml',
-        'simplejson',
     ],
     classifiers=[
         "Programming Language :: Python :: 3",
