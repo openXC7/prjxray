@@ -239,7 +239,7 @@ gtx_channel/$(BUILD_FOLDER)/segbits_tilegrid.tdb: ${BASICDB_TILEGRID}
 gtx_int_interface/$(BUILD_FOLDER)/segbits_tilegrid.tdb: ${BASICDB_TILEGRID}
 	cd gtx_int_interface && $(MAKE)
 
-$(BUILD_FOLDER)/tilegrid_tdb.json: add_tdb.py $(TILEGRID_TDB_DEPENDENCIES)
+$(BUILD_FOLDER)/tilegrid_tdb.json: add_tdb.py util.py $(XRAY_FAMILY_DIR)/$(XRAY_PART)/part.json $(TILEGRID_TDB_DEPENDENCIES)
 	python3 add_tdb.py \
 		--fn-in ${BASICDB_TILEGRID} \
 		--fn-out $(BUILD_FOLDER)/tilegrid_tdb.json
