@@ -84,6 +84,19 @@ class Configuration {
 	    typename ArchType::ConfigurationPackage& out_packets,
 	    int mhz);
 
+	// Makes the bitstream smaller, like Vivado's
+	// BITSTREAM.GENERAL.COMPRESS: in each row, frames with the same data
+	// are written once and then copied to the other addresses (MFWR).
+	// Call it after createConfigurationPackage. frames must have all the
+	// frames of the part. packet_data is the one
+	// createConfigurationPackage took: it is replaced by the frames that
+	// are still written, and the packets point to it. Only Series-7 has
+	// it.
+	static void compressFrames(
+	    typename ArchType::ConfigurationPackage& out_packets,
+	    const typename Frames<ArchType>::Frames2Data& frames,
+	    PacketData& packet_data);
+
 	// Returns the payload for a type 2 packet
 	// which allows for bigger payload compared to type 1.
 	static PacketData createType2ConfigurationPacketData(
@@ -162,6 +175,12 @@ template <>
 void Configuration<Series7>::setConfigRate(
     Series7::ConfigurationPackage& out_packets,
     int mhz);
+
+template <>
+void Configuration<Series7>::compressFrames(
+    Series7::ConfigurationPackage& out_packets,
+    const Frames<Series7>::Frames2Data& frames,
+    PacketData& packet_data);
 
 template <>
 void Configuration<UltraScale>::createConfigurationPackage(
