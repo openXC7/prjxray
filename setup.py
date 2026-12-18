@@ -24,8 +24,9 @@ setuptools.setup(
     long_description_content_type="text/markdown",
     url="https://github.com/openXC7/prjxray",
     packages=['prjxray'],
+    python_requires='>=3.11',
     install_requires=[
-        'fasm',
+        'fasm-toolkit',
         'intervaltree',
         'numpy',
         'pyyaml',
