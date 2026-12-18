@@ -26,7 +26,7 @@ setuptools.setup(
     packages=['prjxray'],
     python_requires='>=3.11',
     install_requires=[
-        'fasm-toolkit>=0.1.1',
+        'fasm-toolkit>=0.1.2',
         'intervaltree',
         'numpy',
         'pyyaml',
