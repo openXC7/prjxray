@@ -24,7 +24,6 @@ from prjxray import fasm_assembler
 import utils.fasm2frames as fasm2frames
 from prjxray.util import OpenSafeFile
 
-from textx.exceptions import TextXSyntaxError
 
 
 def frm2bits(txt):
@@ -139,8 +138,7 @@ class TestStringMethods(unittest.TestCase):
             self.fasm2frames(fasm_str)
         e = cm.exception
         self.assertTrue(
-            isinstance(e, TextXSyntaxError)
-            or str(e).startswith('Parse error'),
+            str(e).startswith('Parse error'),
             "Expected syntax error, got {!r}".format(e))
 
     @unittest.skip

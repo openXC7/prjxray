@@ -27,7 +27,7 @@ top.bit: $(VIVADO) $(SOURCES) top.xdc top.tcl
 	cp build/*.bit ./
 
 top.fasm: top.bit
-	PYTHONPATH="$(XRAY_DIR):$(XRAY_DIR)/utils:$(XRAY_DIR)/third_party/fasm" \
+	PYTHONPATH="$(XRAY_DIR):$(XRAY_DIR)/utils" \
     PATH="$(XRAY_DIR)/build/tools:$(PATH)" \
     $(XRAY_BIT2FASM) $(BIT2FASM_ARGS) \
         top.bit >top.fasm \

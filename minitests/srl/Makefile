@@ -53,7 +53,7 @@ endif
 	rm -rf *.backup.log
 
 %.fasm: %.bit
-	PYTHONPATH="$(XRAY_DIR):$(XRAY_DIR)/utils:$(XRAY_DIR)/third_party/fasm" \
+	PYTHONPATH="$(XRAY_DIR):$(XRAY_DIR)/utils" \
     PATH="$(XRAY_DIR)/build/tools:$(PATH)" \
     $(XRAY_BIT2FASM) $(BIT2FASM_ARGS) \
         $< >$@ \

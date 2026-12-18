@@ -9,7 +9,7 @@
 #
 # SPDX-License-Identifier: ISC
 import codecs
-import fasm
+import fasm_toolkit.old_fasm as fasm
 import sys
 
 from prjxray import bitstream
