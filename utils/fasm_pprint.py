@@ -18,7 +18,7 @@ In the future may support other formatting options.
 '''
 
 import os
-import fasm
+import fasm_toolkit.old_fasm as fasm
 from prjxray import db
 
 

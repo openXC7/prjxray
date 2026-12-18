@@ -15,7 +15,7 @@ Currently this tool only highlights pips directly referenced in the FASM file.
 
 from __future__ import print_function
 import os.path
-import fasm
+import fasm_toolkit.old_fasm as fasm
 from prjxray import db
 from prjxray import util
 
