@@ -90,8 +90,8 @@ class Configuration {
 	// Call it after createConfigurationPackage. frames must have all the
 	// frames of the part. packet_data is the one
 	// createConfigurationPackage took: it is replaced by the frames that
-	// are still written, and the packets point to it. Only Series-7 has
-	// it.
+	// are still written, and the packets point to it. A package that is
+	// already compressed is an error. Only Series-7 has it.
 	static void compressFrames(
 	    typename ArchType::ConfigurationPackage& out_packets,
 	    const typename Frames<ArchType>::Frames2Data& frames,

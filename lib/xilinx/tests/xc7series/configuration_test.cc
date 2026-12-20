@@ -7,6 +7,7 @@
  *
  * SPDX-License-Identifier: ISC
  */
+#include <algorithm>
 #include <cstdint>
 #include <iostream>
 #include <map>
@@ -675,6 +676,34 @@ TEST(ConfigurationTest, CompressFramesCopiesEqualFramesInARow) {
 		EXPECT_EQ(written.at(frame.first), frame.second)
 		    << std::hex << frame.first;
 	}
+
+	// Bit 12 of CTL1 is set in the header, before the frames, and cleared
+	// right after LFRM. The package has no other CTL1 write.
+	std::vector<size_t> ctl1;
+	for (size_t i = 0; i < packets.size(); i++) {
+		if (packets[i]->address() == Reg::CTL1) {
+			ctl1.push_back(i);
+		}
+	}
+	ASSERT_EQ(ctl1.size(), 2u);
+	ASSERT_GE(ctl1[0], 1u);
+	EXPECT_LT(ctl1[0], first);
+	EXPECT_GE(ctl1[1] - 2, first + expected.size());
+	const struct {
+		size_t index;
+		Reg reg;
+		uint32_t value;
+	} control[] = {
+	    {ctl1[0] - 1, Reg::MASK, 0x1000}, {ctl1[0], Reg::CTL1, 0x1000},
+	    {ctl1[1] - 2, Reg::CMD, 3},  // LFRM
+	    {ctl1[1] - 1, Reg::MASK, 0x1000}, {ctl1[1], Reg::CTL1, 0},
+	};
+	for (const auto& write : control) {
+		const auto& packet = *packets[write.index];
+		EXPECT_EQ(packet.address(), write.reg) << write.index;
+		EXPECT_EQ(packet.data(), absl::MakeConstSpan(&write.value, 1))
+		    << write.index;
+	}
 }
 
 // Without equal frames there is one write, the one of an uncompressed
@@ -716,5 +745,42 @@ TEST(ConfigurationTest, CompressFramesWithoutEqualFrames) {
 			              frames_per_row == 4 ? TYPE1 : TYPE2));
 		}
 		EXPECT_EQ(fdri_writes, 1u);
+	}
+}
+
+// Compressing twice is an error that leaves the package as it was, also when no
+// frame is repeated and the package has no MFWR write.
+TEST(ConfigurationTest, CompressFramesRejectsACompressedPackage) {
+	for (const bool has_copies : {true, false}) {
+		const auto addresses = TwoRowsAndABlockRamRow(4);
+		auto part = absl::optional<xc7series::Part>(
+		    xc7series::Part(0x1234, addresses));
+		Frames<Series7> frames;
+		for (size_t i = 0; i < addresses.size(); i++) {
+			frames.getFrames()[addresses[i]] =
+			    std::vector<uint32_t>(101, has_copies ? 0 : i + 1);
+		}
+		auto packet_data =
+		    Configuration<Series7>::createType2ConfigurationPacketData(
+		        frames.getFrames(), part);
+		Series7::ConfigurationPackage packets;
+		Configuration<Series7>::createConfigurationPackage(
+		    packets, packet_data, part);
+		Configuration<Series7>::compressFrames(
+		    packets, frames.getFrames(), packet_data);
+		const bool has_mfwr = std::any_of(
+		    packets.begin(), packets.end(), [](const auto& packet) {
+			    return packet->address() ==
+			           Series7::ConfRegType::MFWR;
+		    });
+		EXPECT_EQ(has_mfwr, has_copies);
+
+		const auto compressed = packets;
+		const auto compressed_data = packet_data;
+		EXPECT_THROW(Configuration<Series7>::compressFrames(
+		                 packets, frames.getFrames(), packet_data),
+		             std::invalid_argument);
+		EXPECT_EQ(packets, compressed);
+		EXPECT_EQ(packet_data, compressed_data);
 	}
 }

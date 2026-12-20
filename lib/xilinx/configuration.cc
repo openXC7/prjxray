@@ -631,6 +631,25 @@ void Configuration<Series7>::compressFrames(
 	using Packet = ConfigurationPacket<ConfigurationRegister>;
 	using FrameAddress = ArchType::FrameAddress;
 
+	// Vivado sets bit 12 of CTL1, which UG470 does not document, before
+	// the frames of a compressed bitstream, and clears it after LFRM.
+	constexpr uint32_t kCtl1Compressed = 1 << 12;
+
+	// A second call would leave packets of the first one behind. Not every
+	// compressed package has MFWR writes, but they all set this bit.
+	const bool is_compressed = std::any_of(
+	    out_packets.begin(), out_packets.end(),
+	    [](const std::shared_ptr<Packet>& packet) {
+		    return packet->opcode() == Packet::Opcode::Write &&
+		           packet->address() == ConfigurationRegister::CTL1 &&
+		           packet->data().size() == 1 &&
+		           (packet->data()[0] & kCtl1Compressed) != 0;
+	    });
+	if (is_compressed) {
+		throw std::invalid_argument(
+		    "configuration package is already compressed");
+	}
+
 	// Frames with the same data in the same row (block type, half and
 	// row), in address order.
 	auto row_of = [](const FrameAddress& address) {
@@ -792,9 +811,7 @@ void Configuration<Series7>::compressFrames(
 	fdri = out_packets.erase(fdri, fdri + 2);
 	out_packets.insert(fdri, frame_packets.begin(), frame_packets.end());
 
-	// Vivado sets bit 12 of CTL1, which UG470 does not document, before
-	// the frames of a compressed bitstream, and clears it after LFRM.
-	constexpr uint32_t kCtl1Compressed = 1 << 12;
+	// The header already has a MASK and a CTL1 write: replace both.
 	frame_packets.clear();
 	add_write(ConfigurationRegister::MASK, kCtl1Compressed);
 	add_write(ConfigurationRegister::CTL1, kCtl1Compressed);
