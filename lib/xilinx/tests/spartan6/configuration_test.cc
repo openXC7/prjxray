@@ -70,6 +70,25 @@ TEST(ConfigurationTest, ConstructFromPacketsWithSingleFrame) {
 	EXPECT_EQ(test_config->frames().at(0x345), frame);
 }
 
+TEST(ConfigurationTest, MfwrIsReturnedAsError) {
+	spartan6::Part test_part(0x1234,
+	                         std::vector<spartan6::FrameAddress>{0x0A});
+	std::vector<uint32_t> mfwr(2, 0);
+	std::vector<ConfigurationPacket<Spartan6::ConfRegType>> packets{
+	    {
+	        TYPE1,
+	        ConfigurationPacket<Spartan6::ConfRegType>::Opcode::Write,
+	        Spartan6::ConfRegType::MFWR,
+	        absl::MakeSpan(mfwr),
+	    },
+	};
+	auto test_config =
+	    Configuration<Spartan6>::InitWithPackets(test_part, packets);
+	ASSERT_FALSE(test_config.ok());
+	EXPECT_EQ(test_config.status().code(),
+	          absl::StatusCode::kUnimplemented);
+}
+
 TEST(ConfigurationTest, ConstructFromPacketsWithAutoincrement) {
 	std::vector<spartan6::FrameAddress> test_part_addresses;
 	for (int ii = 0x310; ii < 0x320; ++ii) {

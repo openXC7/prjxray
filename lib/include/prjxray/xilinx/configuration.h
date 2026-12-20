@@ -10,10 +10,12 @@
 #ifndef PRJXRAY_LIB_XILINX_CONFIGURATION_H_
 #define PRJXRAY_LIB_XILINX_CONFIGURATION_H_
 
+#include <algorithm>
 #include <cstdint>
 #include <iomanip>
 #include <map>
 #include <sstream>
+#include <string>
 #include <type_traits>
 
 #include <absl/status/status.h>
@@ -38,6 +40,13 @@ inline absl::Status IdcodeMismatchError(uint32_t bitstream_idcode,
 	return absl::InvalidArgumentError(message.str());
 }
 
+// The error InitWithPackets returns when a compressed bitstream uses MFWR in a
+// way it does not know. Reading on would leave frames out.
+inline absl::Status UnsupportedMfwrError(const std::string& reason) {
+	return absl::UnimplementedError("Unsupported compressed bitstream: " +
+	                                reason);
+}
+
 template <typename ArchType>
 class Configuration {
        public:
@@ -47,7 +56,8 @@ class Configuration {
 
 	// Returns a configuration, i.e. collection of frame addresses
 	// and corresponding data from a collection of configuration packets,
-	// or an error if the packets are not for this part.
+	// or an error if the packets are not for this part or use MFWR in a way
+	// that is not known.
 	template <typename Collection>
 	static absl::StatusOr<Configuration<ArchType>> InitWithPackets(
 	    const typename ArchType::Part& part,
@@ -330,6 +340,9 @@ Configuration<Spartan6>::InitWithPackets(const typename Spartan6::Part& part,
 				}
 				break;
 			}
+			case ArchType::ConfRegType::MFWR:
+				return UnsupportedMfwrError(
+				    "MFWR is only supported for Series7");
 			default:
 				break;
 		}
@@ -353,6 +366,38 @@ Configuration<ArchType>::InitWithPackets(const typename ArchType::Part& part,
 	bool start_new_write = false;
 	typename ArchType::FrameAddress current_frame_address = 0;
 
+	// A compressed bitstream (Vivado's BITSTREAM.GENERAL.COMPRESS) sends
+	// equal frames once and copies them with MFWR. UG470 does not say how.
+	// In what Vivado writes, the last frame of each FDRI write is special:
+	//  - If the command MFW comes next, 8 words to MFWR write that frame at
+	//    its own address. Then each write of FAR and 4 words to MFWR copy
+	//    it to one more address.
+	//  - If not, it is padding and must not be written: the frame at that
+	//    address is a copy that was written before.
+	// Anything else is an error.
+	constexpr uint32_t kMfwCommand = 0x2;
+	bool is_compressed = false;
+	for (const auto& packet : packets) {
+		is_compressed |=
+		    packet.opcode() ==
+		        ConfigurationPacket<
+		            typename ArchType::ConfRegType>::Opcode::Write &&
+		    packet.address() == ArchType::ConfRegType::MFWR;
+	}
+	const bool is_series7 = std::is_same<ArchType, Series7>::value;
+	if (is_compressed && !is_series7) {
+		return UnsupportedMfwrError(
+		    "MFWR is only supported for Series7");
+	}
+	absl::Span<const uint32_t> buffered_frame;
+	// Where the next write to MFWR puts the buffered frame, and its size.
+	absl::optional<typename ArchType::FrameAddress> mfwr_address;
+	size_t mfwr_words = 0;
+	auto is_zero = [](const absl::Span<const uint32_t>& words) {
+		return std::all_of(words.begin(), words.end(),
+		                   [](uint32_t word) { return word == 0; });
+	};
+
 	Configuration<ArchType>::FrameMap frames;
 	for (auto packet : packets) {
 		if (packet.opcode() !=
@@ -373,9 +418,16 @@ Configuration<ArchType>::InitWithPackets(const typename ArchType::Part& part,
 				ctl1_register =
 				    packet.data()[0] & mask_register;
 				break;
-			case ArchType::ConfRegType::CMD:
+			case ArchType::ConfRegType::CMD: {
 				if (packet.data().size() < 1)
 					continue;
+				const bool is_copy_missing =
+				    command_register == kMfwCommand &&
+				    mfwr_address;
+				if (is_copy_missing) {
+					return UnsupportedMfwrError(
+					    "no MFWR write for a frame");
+				}
 				command_register = packet.data()[0];
 				// Writes to CMD trigger an immediate action. In
 				// the case of WCFG, that is just setting a flag
@@ -384,6 +436,7 @@ Configuration<ArchType>::InitWithPackets(const typename ArchType::Part& part,
 					start_new_write = true;
 				}
 				break;
+			}
 			case ArchType::ConfRegType::IDCODE:
 				// This really should be a one-word write.
 				if (packet.data().size() < 1)
@@ -396,7 +449,7 @@ Configuration<ArchType>::InitWithPackets(const typename ArchType::Part& part,
 					    packet.data()[0], part.idcode());
 				}
 				break;
-			case ArchType::ConfRegType::FAR:
+			case ArchType::ConfRegType::FAR: {
 				// This really should be a one-word write.
 				if (packet.data().size() < 1)
 					continue;
@@ -419,8 +472,32 @@ Configuration<ArchType>::InitWithPackets(const typename ArchType::Part& part,
 				    command_register == 0x1) {
 					start_new_write = true;
 				}
+				const bool is_copy =
+				    is_compressed &&
+				    command_register == kMfwCommand;
+				if (is_copy) {
+					if (mfwr_address) {
+						return UnsupportedMfwrError(
+						    "no MFWR write for a "
+						    "frame");
+					}
+					mfwr_address = frame_address_register;
+					mfwr_words = 4;
+				}
 				break;
+			}
 			case ArchType::ConfRegType::FDRI: {
+				const bool is_frame_lost =
+				    mfwr_address && (!start_new_write ||
+				                     !is_zero(buffered_frame));
+				const bool is_wcfg_missing =
+				    is_compressed && command_register != 0x1;
+				if (is_frame_lost || is_wcfg_missing) {
+					return UnsupportedMfwrError(
+					    "unexpected FDRI write");
+				}
+				buffered_frame = {};
+				mfwr_address.reset();
 				if (start_new_write) {
 					current_frame_address =
 					    frame_address_register;
@@ -433,6 +510,19 @@ Configuration<ArchType>::InitWithPackets(const typename ArchType::Part& part,
 				// do auto-incrementing block writes.
 				for (size_t ii = 0; ii < packet.data().size();
 				     ii += ArchType::words_per_frame) {
+					const bool is_buffered =
+					    is_compressed &&
+					    ii + ArchType::words_per_frame >=
+					        packet.data().size();
+					if (is_buffered) {
+						buffered_frame =
+						    packet.data().subspan(ii);
+						mfwr_address =
+						    current_frame_address;
+						mfwr_words = 8;
+						break;
+					}
+
 					frames[current_frame_address] =
 					    packet.data().subspan(
 					        ii, ArchType::words_per_frame);
@@ -462,9 +552,30 @@ Configuration<ArchType>::InitWithPackets(const typename ArchType::Part& part,
 				}
 				break;
 			}
+			case ArchType::ConfRegType::MFWR: {
+				const bool is_known =
+				    command_register == kMfwCommand &&
+				    mfwr_address && !buffered_frame.empty() &&
+				    packet.data().size() == mfwr_words &&
+				    is_zero(packet.data());
+				if (!is_known) {
+					return UnsupportedMfwrError(
+					    "unexpected MFWR write");
+				}
+				frames[*mfwr_address] = buffered_frame;
+				mfwr_address.reset();
+				break;
+			}
 			default:
 				break;
 		}
+	}
+
+	const bool is_last_frame_lost =
+	    mfwr_address &&
+	    (command_register == kMfwCommand || !is_zero(buffered_frame));
+	if (is_last_frame_lost) {
+		return UnsupportedMfwrError("the last frame is not written");
 	}
 
 	return Configuration(part, frames);
