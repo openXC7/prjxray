@@ -54,6 +54,11 @@ DEFINE_int32(configrate,
              "BITSTREAM.CONFIG.CONFIGRATE: 3, 6, 9, 12, 16, 22, 26, 33, "
              "40, 50 or 66. 0 (the default) keeps the device default, "
              "3 MHz. Series7 only.");
+DEFINE_bool(compress,
+            false,
+            "Write equal frames once and copy them, like Vivado's "
+            "BITSTREAM.GENERAL.COMPRESS, for a smaller bitstream. "
+            "Series7 only.");
 
 namespace xilinx = prjxray::xilinx;
 
@@ -83,11 +88,12 @@ struct Frames2BitWriter {
 		using ArchType = std::decay_t<decltype(arg)>;
 		constexpr bool is_series7 =
 		    std::is_same<ArchType, xilinx::Series7>::value;
-		if (!is_series7 && (FLAGS_spi_buswidth ||
-		                    FLAGS_spi_32bit_addr || FLAGS_configrate)) {
+		if (!is_series7 &&
+		    (FLAGS_spi_buswidth || FLAGS_spi_32bit_addr ||
+		     FLAGS_configrate || FLAGS_compress)) {
 			std::cerr
-			    << "--spi_buswidth, --spi_32bit_addr and "
-			       "--configrate are only supported for Series7"
+			    << "--spi_buswidth, --spi_32bit_addr, --configrate "
+			       "and --compress are only supported for Series7"
 			    << std::endl;
 			return 1;
 		}
@@ -180,6 +186,11 @@ struct Frames2BitWriter {
 			if (FLAGS_configrate) {
 				xilinx::Configuration<ArchType>::setConfigRate(
 				    configuration_package, FLAGS_configrate);
+			}
+			if (FLAGS_compress) {
+				xilinx::Configuration<ArchType>::compressFrames(
+				    configuration_package, frames.getFrames(),
+				    configuration_packet_data);
 			}
 		}
 		// Vivado pads a bitstream for 32-bit SPI addresses with
