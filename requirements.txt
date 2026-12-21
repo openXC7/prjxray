@@ -15,6 +15,6 @@ textx
 yapf==0.24.0
 
 # Third party
-fasm-toolkit>=0.1.2
+fasm-toolkit>=0.1.3
 -e third_party/python-sdf-timing
 -e .
