@@ -47,6 +47,18 @@ inline absl::Status UnsupportedMfwrError(const std::string& reason) {
 	                                reason);
 }
 
+// Returns whether a packet reads MFWR or uses the reserved opcode on it. Only
+// writes to MFWR are known; a NOP does nothing.
+template <typename ArchType>
+bool IsMfwrRead(
+    const ConfigurationPacket<typename ArchType::ConfRegType>& packet) {
+	using Opcode = typename ConfigurationPacket<
+	    typename ArchType::ConfRegType>::Opcode;
+	return packet.address() == ArchType::ConfRegType::MFWR &&
+	       packet.opcode() != Opcode::Write &&
+	       packet.opcode() != Opcode::NOP;
+}
+
 template <typename ArchType>
 class Configuration {
        public:
@@ -241,6 +253,10 @@ Configuration<Spartan6>::InitWithPackets(const typename Spartan6::Part& part,
 
 	Configuration<ArchType>::FrameMap frames;
 	for (auto packet : packets) {
+		const bool is_mfwr_read = IsMfwrRead<ArchType>(packet);
+		if (is_mfwr_read) {
+			return UnsupportedMfwrError("MFWR is read");
+		}
 		if (packet.opcode() !=
 		    ConfigurationPacket<
 		        typename ArchType::ConfRegType>::Opcode::Write) {
@@ -378,6 +394,10 @@ Configuration<ArchType>::InitWithPackets(const typename ArchType::Part& part,
 	constexpr uint32_t kMfwCommand = 0x2;
 	bool is_compressed = false;
 	for (const auto& packet : packets) {
+		const bool is_mfwr_read = IsMfwrRead<ArchType>(packet);
+		if (is_mfwr_read) {
+			return UnsupportedMfwrError("MFWR is read");
+		}
 		is_compressed |=
 		    packet.opcode() ==
 		        ConfigurationPacket<
@@ -555,7 +575,9 @@ Configuration<ArchType>::InitWithPackets(const typename ArchType::Part& part,
 			case ArchType::ConfRegType::MFWR: {
 				const bool is_known =
 				    command_register == kMfwCommand &&
-				    mfwr_address && !buffered_frame.empty() &&
+				    mfwr_address &&
+				    buffered_frame.size() ==
+				        ArchType::words_per_frame &&
 				    packet.data().size() == mfwr_words &&
 				    is_zero(packet.data());
 				if (!is_known) {

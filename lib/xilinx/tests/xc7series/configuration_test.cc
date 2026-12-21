@@ -346,6 +346,85 @@ TEST(ConfigurationTest, UnknownUsesOfMfwrAreReturnedAsErrors) {
 	}
 }
 
+TEST(ConfigurationTest, IncompleteFramesForMfwrAreReturnedAsErrors) {
+	using Reg = Series7::ConfRegType;
+	const xc7series::Part part(
+	    0x1234, std::vector<xc7series::FrameAddress>{0, 1, 2, 3});
+	const RegisterWrite wcfg{Reg::CMD, {1}};
+	const RegisterWrite mfw{Reg::CMD, {2}};
+	const RegisterWrite far0{Reg::FAR, {0}};
+	// An FDRI write that ends in the middle of a frame.
+	auto partial = [](size_t words) {
+		return RegisterWrite{Reg::FDRI,
+		                     std::vector<uint32_t>(words, 5)};
+	};
+
+	const std::map<std::string, std::vector<RegisterWrite>> incomplete{
+	    {"part of a frame", {far0, wcfg, partial(50), mfw, Mfwr(8)}},
+	    {"a frame and part of one",
+	     {far0, wcfg, partial(101 + 50), mfw, Mfwr(8)}},
+	};
+	for (const auto& use : incomplete) {
+		SCOPED_TRACE(use.first);
+		const auto config = ReadWrites<Series7>(part, use.second);
+		EXPECT_EQ(config.status().code(),
+		          absl::StatusCode::kUnimplemented);
+	}
+}
+
+TEST(ConfigurationTest, ReadsOfMfwrAreReturnedAsErrors) {
+	using Reg = Series7::ConfRegType;
+	using Packet = ConfigurationPacket<Reg>;
+	const xc7series::Part part(
+	    0x1234, std::vector<xc7series::FrameAddress>{0, 1, 2, 3});
+	// A compressed bitstream that the reader knows.
+	const std::vector<RegisterWrite> writes{
+	    {Reg::FAR, {0}}, {Reg::CMD, {1}}, FrameData({5}), {Reg::CMD, {2}},
+	    Mfwr(8),         {Reg::FAR, {2}}, Mfwr(4)};
+	std::vector<Packet> known;
+	for (const auto& write : writes) {
+		known.emplace_back(TYPE1, Packet::Opcode::Write, write.reg,
+		                   absl::MakeConstSpan(write.words));
+	}
+	auto code = [&part](auto& packets) {
+		return Configuration<Series7>::InitWithPackets(part, packets)
+		    .status()
+		    .code();
+	};
+	ASSERT_EQ(code(known), absl::StatusCode::kOk);
+
+	// A NOP does nothing. A read, or the reserved opcode, is an error
+	// anywhere in the bitstream and in every architecture.
+	const Packet::Opcode kReserved = static_cast<Packet::Opcode>(3);
+	for (const auto opcode :
+	     {Packet::Opcode::NOP, Packet::Opcode::Read, kReserved}) {
+		SCOPED_TRACE(opcode);
+		const auto expected = opcode == Packet::Opcode::NOP
+		                          ? absl::StatusCode::kOk
+		                          : absl::StatusCode::kUnimplemented;
+		const Packet access(TYPE1, opcode, Reg::MFWR, {});
+		// Before the first MFWR write, between the two, and at the end.
+		for (size_t at : {0, 5, 7}) {
+			SCOPED_TRACE(at);
+			auto packets = known;
+			packets.insert(packets.begin() + at, access);
+			EXPECT_EQ(code(packets), expected);
+		}
+		std::vector<Packet> alone{access};
+		EXPECT_EQ(code(alone), expected);
+		EXPECT_EQ(
+		    Configuration<UltraScale>::InitWithPackets(part, alone)
+		        .status()
+		        .code(),
+		    expected);
+		EXPECT_EQ(
+		    Configuration<UltraScalePlus>::InitWithPackets(part, alone)
+		        .status()
+		        .code(),
+		    expected);
+	}
+}
+
 TEST(ConfigurationTest,
      DebugAndPerFrameCrcBitstreamsProduceEqualConfigurations) {
 	auto part = xc7series::Part::FromFile("configuration_test.yaml");
