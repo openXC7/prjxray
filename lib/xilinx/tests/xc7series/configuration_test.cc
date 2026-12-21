@@ -160,6 +160,272 @@ TEST(ConfigurationTest, ConstructFromPacketsWithAutoincrement) {
 	          std::vector<uint32_t>(101, 0xBB));
 }
 
+// A write to a register. The packets and the configuration point to its words.
+struct RegisterWrite {
+	Series7::ConfRegType reg;
+	std::vector<uint32_t> words;
+};
+
+template <typename ArchType>
+static absl::StatusOr<Configuration<ArchType>> ReadWrites(
+    const xc7series::Part& part,
+    const std::vector<RegisterWrite>& writes) {
+	std::vector<ConfigurationPacket<Series7::ConfRegType>> packets;
+	for (const auto& write : writes) {
+		packets.emplace_back(
+		    TYPE1,
+		    ConfigurationPacket<Series7::ConfRegType>::Opcode::Write,
+		    write.reg, absl::MakeConstSpan(write.words));
+	}
+	return Configuration<ArchType>::InitWithPackets(part, packets);
+}
+
+// An FDRI write of frames that have the same value in all their words.
+static RegisterWrite FrameData(const std::vector<uint32_t>& values) {
+	std::vector<uint32_t> words;
+	for (uint32_t value : values) {
+		words.insert(words.end(), Series7::words_per_frame, value);
+	}
+	return {Series7::ConfRegType::FDRI, words};
+}
+
+static RegisterWrite Mfwr(size_t words) {
+	return {Series7::ConfRegType::MFWR, std::vector<uint32_t>(words, 0)};
+}
+
+// The writes are in the order of a bitstream that Vivado 2026.1 compresses.
+TEST(ConfigurationTest, ConstructFromPacketsWithCopiedFrames) {
+	using Reg = Series7::ConfRegType;
+	const uint32_t kRow1 = 1 << 17;
+	const uint32_t kBlockRam = 1 << 23;
+	// Two rows and a row of block RAM, with six frames each.
+	const std::map<uint32_t, uint32_t> expected{
+	    {0, 0},
+	    {1, 0xA},
+	    {2, 0xB},
+	    {3, 0xA},
+	    {4, 0},
+	    {5, 0xC},
+	    {kRow1, 0xC},
+	    {kRow1 + 1, 0xD},
+	    {kRow1 + 2, 0xE},
+	    {kRow1 + 3, 1},
+	    {kRow1 + 4, 2},
+	    {kRow1 + 5, 3},
+	    {kBlockRam, 0},
+	    {kBlockRam + 1, 0},
+	    {kBlockRam + 2, 4},
+	    {kBlockRam + 3, 0},
+	    {kBlockRam + 4, 0},
+	    {kBlockRam + 5, 0xA},
+	};
+	std::vector<xc7series::FrameAddress> addresses;
+	for (const auto& frame : expected) {
+		addresses.push_back(frame.first);
+	}
+	const xc7series::Part part(0x1234, addresses);
+
+	const std::vector<RegisterWrite> writes{
+	    {Reg::IDCODE, {0x1234}},
+	    {Reg::FAR, {0}},
+	    {Reg::CMD, {1}},
+	    FrameData({0}),
+	    {Reg::CMD, {2}},
+	    Mfwr(8),
+	    {Reg::FAR, {4}},
+	    Mfwr(4),
+	    {Reg::CMD, {1}},
+	    {Reg::FAR, {1}},
+	    FrameData({0xA}),
+	    {Reg::CMD, {2}},
+	    Mfwr(8),
+	    {Reg::FAR, {3}},
+	    Mfwr(4),
+	    // The padding is at the address of the copy in frame 3.
+	    {Reg::CMD, {1}},
+	    {Reg::FAR, {2}},
+	    FrameData({0xB, 0}),
+	    // Two frames of padding between rows. The last frame, the first of
+	    // the block RAM, has copies.
+	    {Reg::CMD, {1}},
+	    {Reg::FAR, {5}},
+	    {Reg::FDRI, {}},
+	    FrameData({0xC, 0, 0, 0xC, 0xD, 0xE, 1, 2, 3, 0, 0, 0}),
+	    {Reg::CMD, {2}},
+	    Mfwr(8),
+	    {Reg::FAR, {kBlockRam + 1}},
+	    Mfwr(4),
+	    {Reg::FAR, {kBlockRam + 3}},
+	    Mfwr(4),
+	    {Reg::FAR, {kBlockRam + 4}},
+	    Mfwr(4),
+	    {Reg::CMD, {1}},
+	    {Reg::FAR, {kBlockRam + 2}},
+	    FrameData({4, 0}),
+	    // Two frames of padding after the last frame of the part.
+	    {Reg::CMD, {1}},
+	    {Reg::FAR, {kBlockRam + 5}},
+	    FrameData({0xA, 0, 0}),
+	    {Reg::CMD, {3}},
+	};
+	const auto config = ReadWrites<Series7>(part, writes);
+	ASSERT_TRUE(config.ok()) << config.status().message();
+	EXPECT_EQ(config->frames().size(), expected.size());
+	for (const auto& frame : expected) {
+		SCOPED_TRACE(frame.first);
+		ASSERT_EQ(config->frames().count(frame.first), 1u);
+		EXPECT_EQ(config->frames().at(frame.first),
+		          std::vector<uint32_t>(101, frame.second));
+	}
+
+	// There is no example of how the other architectures use MFWR.
+	const auto ultrascale = ReadWrites<UltraScale>(part, writes);
+	ASSERT_FALSE(ultrascale.ok());
+	EXPECT_EQ(ultrascale.status().code(), absl::StatusCode::kUnimplemented);
+}
+
+TEST(ConfigurationTest, UnknownUsesOfMfwrAreReturnedAsErrors) {
+	using Reg = Series7::ConfRegType;
+	const xc7series::Part part(
+	    0x1234, std::vector<xc7series::FrameAddress>{0, 1, 2, 3});
+	const RegisterWrite wcfg{Reg::CMD, {1}};
+	const RegisterWrite mfw{Reg::CMD, {2}};
+	const RegisterWrite lfrm{Reg::CMD, {3}};
+	const RegisterWrite far0{Reg::FAR, {0}};
+	const RegisterWrite far1{Reg::FAR, {1}};
+	const RegisterWrite far2{Reg::FAR, {2}};
+
+	const std::vector<RegisterWrite> known{
+	    far0, wcfg, FrameData({5}),    mfw, Mfwr(8), far2, Mfwr(4),
+	    wcfg, far1, FrameData({6, 0}), lfrm};
+	EXPECT_TRUE(ReadWrites<Series7>(part, known).ok());
+
+	const std::map<std::string, std::vector<RegisterWrite>> unknown{
+	    {"no frame", {far0, mfw, Mfwr(8)}},
+	    {"no frame, with an address", {mfw, far0, Mfwr(4)}},
+	    {"no MFW command",
+	     {far0, wcfg, FrameData({5}), Mfwr(8), far2, Mfwr(4)}},
+	    {"another size", {far0, wcfg, FrameData({5}), mfw, Mfwr(2)}},
+	    {"another size for a copy",
+	     {far0, wcfg, FrameData({5}), mfw, Mfwr(8), far2, Mfwr(8)}},
+	    {"data in MFWR",
+	     {far0,
+	      wcfg,
+	      FrameData({5}),
+	      mfw,
+	      {Reg::MFWR, std::vector<uint32_t>(8, 1)}}},
+	    {"no address for a copy",
+	     {far0, wcfg, FrameData({5}), mfw, Mfwr(8), Mfwr(4)}},
+	    {"the frame is not written at its own address",
+	     {far0, wcfg, FrameData({5}), mfw, far2, Mfwr(4)}},
+	    {"an address without a copy",
+	     {far0, wcfg, FrameData({5}), mfw, Mfwr(8), far1, far2, Mfwr(4)}},
+	    {"the last address without a copy",
+	     {far0, wcfg, FrameData({5}), mfw, Mfwr(8), far2, lfrm}},
+	    {"the end without a copy",
+	     {far0, wcfg, FrameData({0}), mfw, Mfwr(8), far2}},
+	    {"FDRI after MFW",
+	     {far0, wcfg, FrameData({5}), mfw, Mfwr(8), FrameData({6, 0})}},
+	    {"FDRI without the WCFG command",
+	     {far0, wcfg, FrameData({5}), mfw, Mfwr(8), lfrm, far1,
+	      FrameData({6, 0})}},
+	    {"an FDRI write without padding",
+	     {far0, wcfg, FrameData({5}), mfw, Mfwr(8), wcfg, far1,
+	      FrameData({6, 7}), wcfg, far0, FrameData({5, 0})}},
+	    {"an FDRI write that goes on",
+	     {far0, wcfg, FrameData({5}), mfw, Mfwr(8), wcfg, far1,
+	      FrameData({6, 0}), FrameData({7, 0})}},
+	    {"the last FDRI write without padding",
+	     {far0, wcfg, FrameData({5}), mfw, Mfwr(8), wcfg, far1,
+	      FrameData({6, 7}), lfrm}},
+	};
+	for (const auto& use : unknown) {
+		SCOPED_TRACE(use.first);
+		const auto config = ReadWrites<Series7>(part, use.second);
+		EXPECT_EQ(config.status().code(),
+		          absl::StatusCode::kUnimplemented);
+	}
+}
+
+TEST(ConfigurationTest, IncompleteFramesForMfwrAreReturnedAsErrors) {
+	using Reg = Series7::ConfRegType;
+	const xc7series::Part part(
+	    0x1234, std::vector<xc7series::FrameAddress>{0, 1, 2, 3});
+	const RegisterWrite wcfg{Reg::CMD, {1}};
+	const RegisterWrite mfw{Reg::CMD, {2}};
+	const RegisterWrite far0{Reg::FAR, {0}};
+	// An FDRI write that ends in the middle of a frame.
+	auto partial = [](size_t words) {
+		return RegisterWrite{Reg::FDRI,
+		                     std::vector<uint32_t>(words, 5)};
+	};
+
+	const std::map<std::string, std::vector<RegisterWrite>> incomplete{
+	    {"part of a frame", {far0, wcfg, partial(50), mfw, Mfwr(8)}},
+	    {"a frame and part of one",
+	     {far0, wcfg, partial(101 + 50), mfw, Mfwr(8)}},
+	};
+	for (const auto& use : incomplete) {
+		SCOPED_TRACE(use.first);
+		const auto config = ReadWrites<Series7>(part, use.second);
+		EXPECT_EQ(config.status().code(),
+		          absl::StatusCode::kUnimplemented);
+	}
+}
+
+TEST(ConfigurationTest, ReadsOfMfwrAreReturnedAsErrors) {
+	using Reg = Series7::ConfRegType;
+	using Packet = ConfigurationPacket<Reg>;
+	const xc7series::Part part(
+	    0x1234, std::vector<xc7series::FrameAddress>{0, 1, 2, 3});
+	// A compressed bitstream that the reader knows.
+	const std::vector<RegisterWrite> writes{
+	    {Reg::FAR, {0}}, {Reg::CMD, {1}}, FrameData({5}), {Reg::CMD, {2}},
+	    Mfwr(8),         {Reg::FAR, {2}}, Mfwr(4)};
+	std::vector<Packet> known;
+	for (const auto& write : writes) {
+		known.emplace_back(TYPE1, Packet::Opcode::Write, write.reg,
+		                   absl::MakeConstSpan(write.words));
+	}
+	auto code = [&part](auto& packets) {
+		return Configuration<Series7>::InitWithPackets(part, packets)
+		    .status()
+		    .code();
+	};
+	ASSERT_EQ(code(known), absl::StatusCode::kOk);
+
+	// A NOP does nothing. A read, or the reserved opcode, is an error
+	// anywhere in the bitstream and in every architecture.
+	const Packet::Opcode kReserved = static_cast<Packet::Opcode>(3);
+	for (const auto opcode :
+	     {Packet::Opcode::NOP, Packet::Opcode::Read, kReserved}) {
+		SCOPED_TRACE(opcode);
+		const auto expected = opcode == Packet::Opcode::NOP
+		                          ? absl::StatusCode::kOk
+		                          : absl::StatusCode::kUnimplemented;
+		const Packet access(TYPE1, opcode, Reg::MFWR, {});
+		// Before the first MFWR write, between the two, and at the end.
+		for (size_t at : {0, 5, 7}) {
+			SCOPED_TRACE(at);
+			auto packets = known;
+			packets.insert(packets.begin() + at, access);
+			EXPECT_EQ(code(packets), expected);
+		}
+		std::vector<Packet> alone{access};
+		EXPECT_EQ(code(alone), expected);
+		EXPECT_EQ(
+		    Configuration<UltraScale>::InitWithPackets(part, alone)
+		        .status()
+		        .code(),
+		    expected);
+		EXPECT_EQ(
+		    Configuration<UltraScalePlus>::InitWithPackets(part, alone)
+		        .status()
+		        .code(),
+		    expected);
+	}
+}
+
 TEST(ConfigurationTest,
      DebugAndPerFrameCrcBitstreamsProduceEqualConfigurations) {
 	auto part = xc7series::Part::FromFile("configuration_test.yaml");
