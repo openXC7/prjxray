@@ -60,9 +60,10 @@ def check_stalled(
         return False
 
     old_iter = max_iter - min_progress_timeout
-    solved = wc_for_iteration(todo_dir, old_iter) - wc_for_iteration(
-        todo_dir, max_iter)
-    if solved >= min_progress_failure:
+    left = wc_for_iteration(todo_dir, max_iter)
+    solved = wc_for_iteration(todo_dir, old_iter) - left
+    # An empty list is finished, not stalled
+    if left == 0 or solved >= min_progress_failure:
         return False
 
     print(
@@ -216,12 +217,14 @@ def main():
     )
     parser.add_argument(
         '--min-progress-failure',
+        type=int,
         default=None,
         help=
         'Fail (create todo/stalled) if fewer than this many entries were solved over the last --min-progress-timeout iterations'
     )
     parser.add_argument(
         '--min-progress-timeout',
+        type=int,
         default=None,
         help='Number of iterations that --min-progress-failure looks back over'
     )
@@ -232,8 +235,7 @@ def main():
         parser.error(
             '--min-progress-failure and --min-progress-timeout must be used together'
         )
-    if args.min_progress_timeout is not None and int(
-            args.min_progress_timeout) < 1:
+    if args.min_progress_timeout is not None and args.min_progress_timeout < 1:
         parser.error('--min-progress-timeout must be at least 1')
 
     def zint(x):
@@ -247,8 +249,8 @@ def main():
         max_iters=zint(args.max_iters),
         zero_entries=args.zero_entries,
         zero_entries_filter=args.zero_entries_filter,
-        min_progress_failure=zint(args.min_progress_failure),
-        min_progress_timeout=zint(args.min_progress_timeout),
+        min_progress_failure=args.min_progress_failure,
+        min_progress_timeout=args.min_progress_timeout,
         verbose=args.verbose)
 
 
