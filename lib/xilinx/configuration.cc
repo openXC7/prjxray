@@ -915,10 +915,14 @@ void Configuration<Series7>::enableCrc(
 	using Packet = ConfigurationPacket<ConfigurationRegister>;
 	uint32_t crc = 0;
 	bool seen_fdri = false;
-	bool replaced_post_fdri = false;
+	absl::optional<size_t> target_idx;
+	uint32_t target_crc = 0;
 	auto last_reg = ConfigurationRegister::CRC;
 
-	for (auto& packet : out_packets) {
+	// Scan and validate the full package before mutating anything so that
+	// any exception leaves out_packets unchanged.
+	for (size_t i = 0; i < out_packets.size(); ++i) {
+		const auto& packet = out_packets[i];
 		if (packet->opcode() != Packet::Opcode::Write) {
 			continue;
 		}
@@ -939,13 +943,9 @@ void Configuration<Series7>::enableCrc(
 		    packet->data().size() == 1 &&
 		    packet->data()[0] ==
 		        static_cast<uint32_t>(xc7series::Command::RCRC)) {
-			if (seen_fdri && !replaced_post_fdri) {
-				packet.reset(
-				    new ConfigurationPacketWithPayload<
-				        1, ConfigurationRegister>(
-				        Packet::Opcode::Write,
-				        ConfigurationRegister::CRC, {crc}));
-				replaced_post_fdri = true;
+			if (seen_fdri && !target_idx.has_value()) {
+				target_idx = i;
+				target_crc = crc;
 			} else {
 				crc = 0;
 			}
@@ -956,10 +956,14 @@ void Configuration<Series7>::enableCrc(
 			crc = xc7series::icap_crc(reg_addr, word, crc);
 		}
 	}
-	if (!replaced_post_fdri) {
+	if (!target_idx.has_value()) {
 		throw std::invalid_argument(
 		    "configuration package has no post-FDRI RCRC write");
 	}
+	out_packets[*target_idx].reset(
+	    new ConfigurationPacketWithPayload<1, ConfigurationRegister>(
+	        Packet::Opcode::Write, ConfigurationRegister::CRC,
+	        {target_crc}));
 }
 
 template <>

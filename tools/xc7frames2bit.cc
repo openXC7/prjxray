@@ -7,6 +7,7 @@
  *
  * SPDX-License-Identifier: ISC
  */
+#include <cctype>
 #include <cerrno>
 #include <cstdlib>
 #include <iomanip>
@@ -87,12 +88,26 @@ DEFINE_bool(enable_crc,
 namespace xilinx = prjxray::xilinx;
 
 static absl::optional<uint32_t> parseUint32Flag(const std::string& text) {
-	if (text.empty() || text[0] == '-') {
+	if (text.empty() ||
+	    !std::isdigit(static_cast<unsigned char>(text[0]))) {
 		return absl::nullopt;
+	}
+	int base = 10;
+	const char* start = text.c_str();
+	if (text.size() >= 2 && text[0] == '0' &&
+	    (text[1] == 'x' || text[1] == 'X')) {
+		if (text.size() == 2) {
+			return absl::nullopt;
+		}
+		base = 16;
+		start += 2;
+		if (!std::isxdigit(static_cast<unsigned char>(*start))) {
+			return absl::nullopt;
+		}
 	}
 	char* end = nullptr;
 	errno = 0;
-	unsigned long long val = std::strtoull(text.c_str(), &end, 0);
+	unsigned long long val = std::strtoull(start, &end, base);
 	if (errno != 0 || end != text.c_str() + text.size() ||
 	    val > std::numeric_limits<uint32_t>::max()) {
 		return absl::nullopt;

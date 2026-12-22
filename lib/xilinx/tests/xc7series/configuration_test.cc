@@ -9,6 +9,7 @@
  */
 #include <algorithm>
 #include <cstdint>
+#include <deque>
 #include <iostream>
 #include <map>
 #include <stdexcept>
@@ -22,6 +23,7 @@
 #include <prjxray/xilinx/bitstream_reader.h>
 #include <prjxray/xilinx/configuration.h>
 #include <prjxray/xilinx/configuration_packet.h>
+#include <prjxray/xilinx/configuration_packet_with_payload.h>
 #include <prjxray/xilinx/configuration_register.h>
 #include <prjxray/xilinx/frames.h>
 #include <prjxray/xilinx/xc7series/command.h>
@@ -1243,4 +1245,88 @@ TEST(ConfigurationTest, EnableCrcWorksWithFallbackTimerAndCompress) {
 	    ComputeExpectedCrc(packets, &crc_pkt_val, &crc_pkt_cnt);
 	EXPECT_EQ(crc_pkt_cnt, 1u);
 	EXPECT_EQ(crc_pkt_val, expected_crc);
+}
+
+TEST(ConfigurationTest, EnableCrcLeavesPackageUnchangedOnExistingLaterCrc) {
+	using Reg = Series7::ConfRegType;
+	using Packet = ConfigurationPacket<Reg>;
+	const auto addresses = TwoRowsAndABlockRamRow(2);
+	auto part =
+	    absl::optional<xc7series::Part>(xc7series::Part(0x1234, addresses));
+	Frames<Series7> frames;
+	for (const auto& addr : addresses) {
+		frames.getFrames()[addr] = std::vector<uint32_t>(101, 0x11);
+	}
+	auto packet_data =
+	    Configuration<Series7>::createType2ConfigurationPacketData(
+	        frames.getFrames(), part);
+	Series7::ConfigurationPackage packets;
+	Configuration<Series7>::createConfigurationPackage(packets, packet_data,
+	                                                   part);
+	// Append an existing CRC write after the post-FDRI RCRC.
+	packets.emplace_back(new ConfigurationPacketWithPayload<1, Reg>(
+	    Packet::Opcode::Write, Reg::CRC, {0xDEADBEEFu}));
+
+	const auto original = packets;
+	EXPECT_THROW(Configuration<Series7>::enableCrc(packets),
+	             std::invalid_argument);
+	EXPECT_EQ(packets, original);
+}
+
+TEST(ConfigurationTest, EnableCrcMatchesVivadoBitstreamFixture) {
+	using Reg = Series7::ConfRegType;
+	using Packet = ConfigurationPacket<Reg>;
+
+	auto bitstream =
+	    prjxray::MemoryMappedFile::InitWithFile("configuration_test.bit");
+	ASSERT_TRUE(bitstream);
+	auto reader =
+	    BitstreamReader<Series7>::InitWithBytes(bitstream->as_bytes());
+	ASSERT_TRUE(reader);
+
+	// Convert Vivado's CRC writes to RCRC commands, record Vivado's
+	// golden post-FDRI CRC32C value (0x4E23C07C), and verify enableCrc()
+	// reproduces it bit-for-bit without consulting icap_crc in the test.
+	Series7::ConfigurationPackage packets;
+	std::deque<std::vector<uint32_t>> owned_data;
+	absl::optional<uint32_t> vivado_post_fdri_crc;
+	bool seen_fdri = false;
+	for (const auto& pkt : *reader) {
+		if (pkt.opcode() == Packet::Opcode::Write &&
+		    pkt.address() == Reg::FDRI && !pkt.data().empty()) {
+			seen_fdri = true;
+		}
+		if (pkt.opcode() == Packet::Opcode::Write &&
+		    pkt.address() == Reg::CRC && pkt.data().size() == 1) {
+			if (seen_fdri && !vivado_post_fdri_crc.has_value()) {
+				vivado_post_fdri_crc = pkt.data()[0];
+			}
+			packets.emplace_back(
+			    new ConfigurationPacketWithPayload<1, Reg>(
+			        Packet::Opcode::Write, Reg::CMD,
+			        {static_cast<uint32_t>(
+			            xc7series::Command::RCRC)}));
+			continue;
+		}
+		owned_data.emplace_back(pkt.data().begin(), pkt.data().end());
+		packets.emplace_back(
+		    new Packet(pkt.header_type(), pkt.opcode(), pkt.address(),
+		               absl::MakeConstSpan(owned_data.back())));
+	}
+	ASSERT_TRUE(vivado_post_fdri_crc.has_value());
+	EXPECT_EQ(*vivado_post_fdri_crc, 0x4E23C07Cu);
+
+	Configuration<Series7>::enableCrc(packets);
+
+	size_t crc_count = 0;
+	uint32_t emitted_crc = 0;
+	for (const auto& pkt : packets) {
+		if (pkt->opcode() == Packet::Opcode::Write &&
+		    pkt->address() == Reg::CRC && pkt->data().size() == 1) {
+			emitted_crc = pkt->data()[0];
+			++crc_count;
+		}
+	}
+	EXPECT_EQ(crc_count, 1u);
+	EXPECT_EQ(emitted_crc, 0x4E23C07Cu);
 }
