@@ -15,11 +15,11 @@ A segment as currently used is defined as a tile type + a memory region
 Ex: BRAM_L_X6Y100:CLB_IO_CLK
 '''
 
-import sys, os, json, re
 import copy
 from prjxray import bitstream
 from prjxray import db as prjxraydb
-from prjxray.util import OpenSafeFile, parse_tagbit, db_root_arg, part_arg
+from prjxray.grid_types import BlockType
+from prjxray.util import OpenSafeFile, db_root_arg, part_arg
 
 
 class NoDB(Exception):
@@ -32,40 +32,26 @@ segbitsdb = dict()
 
 # int and sites are loaded together so that bit coverage can be checked together
 # however, as currently written, each segment is essentially printed twice
-def process_db(db, tile_type, process, verbose):
-    ttdb = db.get_tile_type(tile_type)
-
-    fns = [ttdb.tile_dbs.segbits, ttdb.tile_dbs.ppips]
-    verbose and print("process_db(%s): %s" % (tile_type, fns))
-    for fn in fns:
-        if fn:
-            with OpenSafeFile(fn, "r") as f:
-                for line in f:
-                    process(line)
-
-
 def get_database(db, tile_type, bit_only=False, verbose=False):
-    tags = list()
-
     if tile_type in segbitsdb:
         return segbitsdb[tile_type]
 
-    def process(l):
-        # l like: CLBLL_L.SLICEL_X0.AMUX.CY !30_07 !30_11 30_06 30_08
-        # Parse tags to do math when multiple tiles share an address space
-        parts = l.split()
-        name = parts[0]
+    verbose and print("get_database(%s)" % tile_type)
+    tile_segbits = db.get_tile_segbits(tile_type)
 
-        if parts[1] == 'always' or parts[1] == 'hint' or parts[1] == 'default':
-            if bit_only:
-                return
-            tagbits = []
-        else:
-            tagbits = [parse_tagbit(x) for x in parts[1:]]
+    # Entry like [name, (isset, (frame, bit)), ...]
+    # Kept as plain tuples to do math when multiple tiles share an address space
+    tags = list()
+    for name, bits in tile_segbits.segbits.get(BlockType.CLB_IO_CLK,
+                                               {}).items():
+        tags.append(
+            [name] +
+            [(bit.isset, (bit.word_column, bit.word_bit)) for bit in bits])
 
-        tags.append(list([name] + tagbits))
-
-    process_db(db, tile_type, process, verbose=verbose)
+    # Pseudo pips (always, default, hint) have no bits
+    if not bit_only:
+        for name in tile_segbits.ppips:
+            tags.append([name])
 
     if len(tags) == 0:
         raise NoDB(tile_type)
@@ -85,10 +71,10 @@ def mk_segbits(seginfo, bitdata):
     segbits = set()
 
     block = seginfo["block"]
-    baseaddr = int(block["baseaddr"], 0)
-    frames = block["frames"]
-    word_offset = block["offset"]
-    words = block["words"]
+    baseaddr = block.base_address
+    frames = block.frames
+    word_offset = block.offset
+    words = block.words
 
     for frame in range(baseaddr, baseaddr + frames):
         if frame not in bitdata:
@@ -105,29 +91,27 @@ def mk_segbits(seginfo, bitdata):
     return segbits
 
 
-def gen_tilegrid_masks(tiles):
+def gen_tilegrid_masks(grid):
     """yield (addr_min, addr_max + 1, word_min, word_max + 1)"""
-    for tilek, tilev in tiles.items():
-        for block_type, blockj in tilev["bits"].items():
-            baseaddr = int(blockj["baseaddr"], 0)
-            frames = blockj["frames"]
-            offset = blockj["offset"]
-            words = blockj["words"]
-            yield (baseaddr, baseaddr + frames, offset, offset + words)
+    for bits_info in grid.iter_all_frames():
+        block = bits_info.bits
+        yield (
+            block.base_address, block.base_address + block.frames,
+            block.offset, block.offset + block.words)
 
 
-def print_unknown_bits(tiles, bitdata):
+def print_unknown_bits(grid, bitdata):
     '''
     Print bits not covered by known tiles
 
-    tiles: tilegrid json
+    grid: prjxray.grid.Grid
     bitdata[addr][word] = set of bit indices (0 to 31)
     '''
     # Start with an open set and remove elements as we find them
     tocheck = copy.deepcopy(bitdata)
 
     for addr_min, addr_max_p1, word_min, word_max_p1 in gen_tilegrid_masks(
-            tiles):
+            grid):
         for addr in range(addr_min, addr_max_p1):
             if addr not in tocheck:
                 continue
@@ -178,14 +162,12 @@ def seg_decode(db, seginfo, segbits, segments, bit_only=False, verbose=False):
 
     # Valid addresses for refereced tiles
     ref_block = seginfo["block"]
-    # ref_frame_as = (int(ref_block["baseaddr"], 0), int(ref_block["baseaddr"], 0) + ref_block["frames"] - 1)
-    ref_frame_as = (0, ref_block["frames"] - 1)
+    ref_frame_as = (0, ref_block.frames - 1)
     ref_bit_as = (
-        32 * ref_block["offset"],
-        32 * (ref_block["offset"] + ref_block["words"]) - 1)
+        32 * ref_block.offset, 32 * (ref_block.offset + ref_block.words) - 1)
 
     def process(cmp_seginfo, ref_tile_name):
-        tile_type = cmp_seginfo["tile"]["type"]
+        tile_type = cmp_seginfo["tile"].tile_type
 
         # already failed?
         if tile_type in decode_warnings:
@@ -201,9 +183,8 @@ def seg_decode(db, seginfo, segbits, segments, bit_only=False, verbose=False):
             return
 
         cmp_block = cmp_seginfo["block"]
-        ref_frame_delta = int(cmp_block["baseaddr"], 0) - int(
-            ref_block["baseaddr"], 0)
-        ref_bit_delta = 32 * (cmp_block["offset"] - ref_block["offset"])
+        ref_frame_delta = cmp_block.base_address - ref_block.base_address
+        ref_bit_delta = 32 * (cmp_block.offset - ref_block.offset)
 
         def adjust_entry_addr(entry):
             '''Return bits that apply to this tile at the correct address'''
@@ -279,11 +260,11 @@ def print_seg(
     if verbose:
         print("Bits: %s" % nbits)
         print(
-            "Address: %s, +%s" %
-            (seginfo["block"]["baseaddr"], seginfo["block"]["frames"]))
+            "Address: 0x%08X, +%s" %
+            (seginfo["block"].base_address, seginfo["block"].frames))
         print(
             "Words: %s, +%s" %
-            (seginfo["block"]["offset"], seginfo["block"]["words"]))
+            (seginfo["block"].offset, seginfo["block"].words))
 
     # Bits that weren't decoded
     for bit in sorted(segbits):
@@ -337,7 +318,7 @@ def overlap(a, b):
     return a[0] <= b[0] <= a[1] or b[0] <= a[0] <= b[1]
 
 
-def mk_segtiles(tiles):
+def mk_segtiles(grid):
     '''
     Return a dictionary of tile_name:tiles
     Where tiles is a list of tiles that are in our address space
@@ -354,10 +335,10 @@ def mk_segtiles(tiles):
 
     # Group by base address
     baseaddrs = {}
-    for tile_name, tile in tiles.items():
-        for block_name, block in tile['bits'].items():
-            baseaddrs.setdefault(block["baseaddr"], []).append(
-                (block["offset"], tile_name, block, block_name))
+    for bits_info in grid.iter_all_frames():
+        block = bits_info.bits
+        baseaddrs.setdefault(block.base_address, []).append(
+            (block.offset, bits_info.tile, block, bits_info.block_type.value))
 
     for baseaddr, values in baseaddrs.items():
         '''
@@ -369,21 +350,18 @@ def mk_segtiles(tiles):
         '''
 
         # Sort by block offset
-        values = sorted(values)
+        values = sorted(values, key=lambda v: (v[0], v[1], v[3]))
 
         for refi, (_ref_block_offset, ref_tile_name, ref_block,
                    ref_block_name) in enumerate(values):
             seglets = segtiles.setdefault(ref_tile_name, [])
-            ref_as = (
-                ref_block["offset"],
-                ref_block["offset"] + ref_block["words"] - 1)
+            ref_as = (ref_block.offset, ref_block.offset + ref_block.words - 1)
 
             for cmpi in range(refi + 1, len(values)):
                 (_cmp_block_offset, cmp_tile_name, cmp_block,
                  cmp_block_name) = values[cmpi]
                 cmp_as = (
-                    cmp_block["offset"],
-                    cmp_block["offset"] + cmp_block["words"] - 1)
+                    cmp_block.offset, cmp_block.offset + cmp_block.words - 1)
 
                 if overlap(ref_as, cmp_as):
                     seglets.append((cmp_tile_name, cmp_block_name))
@@ -394,20 +372,21 @@ def mk_segtiles(tiles):
     return segtiles
 
 
-def mk_segments(tiles):
+def mk_segments(grid):
     segments = {}
-    segtiles = mk_segtiles(tiles)
+    segtiles = mk_segtiles(grid)
 
-    for tile_name, tile in tiles.items():
-        for block_name, block in tile['bits'].items():
-            segname = mksegment(tile_name, block_name)
-            segments[segname] = {
-                'tile': tile,
-                'tile_name': tile_name,
-                'block': block,
-                'block_name': block_name,
-                'segtiles': segtiles[tile_name],
-            }
+    for bits_info in grid.iter_all_frames():
+        tile_name = bits_info.tile
+        block_name = bits_info.block_type.value
+        segname = mksegment(tile_name, block_name)
+        segments[segname] = {
+            'tile': grid.gridinfo_at_tilename(tile_name),
+            'tile_name': tile_name,
+            'block': bits_info.bits,
+            'block_name': block_name,
+            'segtiles': segtiles[tile_name],
+        }
     return segments
 
 
@@ -416,23 +395,12 @@ def mksegment(tile_name, block_name):
     return '%s:%s' % (tile_name, block_name)
 
 
-def tile_segnames(tiles):
-    '''Create a list of all (tile_name, block_name) from input tiles'''
-    ret = []
-    for tile_name, tile in tiles.items():
-        if 'bits' not in tile:
-            continue
-
-        for block_name in tile['bits'].keys():
-            ret.append(mksegment(tile_name, block_name))
-    return ret
-
-
-def load_tiles(db_root, part):
-    # TODO: Migrate to new tilegrid format via library.
-    with OpenSafeFile("%s/%s/tilegrid.json" % (db_root, part), "r") as f:
-        tiles = json.load(f)
-    return tiles
+def tile_segnames(grid):
+    '''Create a list of all (tile_name, block_name) from the grid'''
+    return [
+        mksegment(bits_info.tile, bits_info.block_type.value)
+        for bits_info in grid.iter_all_frames()
+    ]
 
 
 def run(
@@ -447,13 +415,13 @@ def run(
         bit_only=False,
         verbose=False):
     db = prjxraydb.Database(db_root, part)
-    tiles = load_tiles(db_root, part)
-    segments = mk_segments(tiles)
+    grid = db.grid()
+    segments = mk_segments(grid)
     with OpenSafeFile(bits_file) as f:
         bitdata = bitstream.load_bitdata2(f)
 
     if flag_unknown_bits:
-        print_unknown_bits(tiles, bitdata)
+        print_unknown_bits(grid, bitdata)
         print("")
 
     # Default: print all
@@ -463,7 +431,7 @@ def run(
             if ':' not in segname:
                 segnames[i] = mksegment(segname, 'CLB_IO_CLK')
     else:
-        segnames = sorted(tile_segnames(tiles))
+        segnames = sorted(tile_segnames(grid))
     print('Segments: %u' % len(segnames))
 
     # XXX: previously this was sorted by address, not name
