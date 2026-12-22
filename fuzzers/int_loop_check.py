@@ -75,7 +75,7 @@ def fail_stalled(todo_dir, max_iter):
     with open("%s/stalled" % todo_dir, "w") as _f:
         pass
     print_todo(todo_dir, max_iter)
-    sys.exit(1)
+    sys.exit(2)
 
 
 def run(
@@ -163,14 +163,16 @@ def run(
                     "No unfiltered entries (used filter: {}), checking if progress is being made"
                     .format(repr(zero_entries_filter)))
 
+    # Check for a stall first, because too little progress below is a success.
+    # With zero_entries only filtered entries are left here, which is fine.
+    if not zero_entries and check_stalled(
+            todo_dir, max_iter, min_progress_failure, min_progress_timeout):
+        fail_stalled(todo_dir, max_iter)
+
     # Check if minimum progress was achieved, continue iteration if so.
     if min_progress is not None and not check_made_progress(todo_dir, max_iter,
                                                             min_progress):
         sys.exit(0)
-
-    if check_stalled(todo_dir, max_iter, min_progress_failure,
-                     min_progress_timeout):
-        fail_stalled(todo_dir, max_iter)
 
     print("No exit criteria met, keep going!")
     sys.exit(1)
@@ -181,7 +183,7 @@ def main():
 
     parser = argparse.ArgumentParser(
         description=
-        "Check int_loop completion. Exits 0 on done, 1 if more loops are needed"
+        "Check int_loop completion. Exits 0 on done, 1 if more loops are needed, 2 on a stall or bad arguments"
     )
 
     parser.add_argument('--verbose', action='store_true', help='')
@@ -230,6 +232,9 @@ def main():
         parser.error(
             '--min-progress-failure and --min-progress-timeout must be used together'
         )
+    if args.min_progress_timeout is not None and int(
+            args.min_progress_timeout) < 1:
+        parser.error('--min-progress-timeout must be at least 1')
 
     def zint(x):
         return None if x is None else int(x)

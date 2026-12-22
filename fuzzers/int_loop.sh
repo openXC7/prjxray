@@ -55,7 +55,9 @@ while true; do
         echo "Empty TODO file, assuming all the ints were already solved!"
         exit 0
     fi
-    if python3 ${XRAY_DIR}/fuzzers/int_loop_check.py $check_args ; then
+    check_status=0
+    python3 ${XRAY_DIR}/fuzzers/int_loop_check.py $check_args || check_status=$?
+    if [ $check_status -eq 0 ] ; then
         break
     fi
     if [ -f $BUILD_DIR/todo/timeout ] ; then
@@ -64,6 +66,11 @@ while true; do
     fi
     if [ -f $BUILD_DIR/todo/stalled ] ; then
         echo "ERROR: TODO list stopped shrinking"
+        exit 1
+    fi
+    # 1 means keep going, anything else is a stall or bad arguments
+    if [ $check_status -ne 1 ] ; then
+        echo "ERROR: int_loop_check.py failed with status $check_status"
         exit 1
     fi
 
