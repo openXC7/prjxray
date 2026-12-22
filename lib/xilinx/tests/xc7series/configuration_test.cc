@@ -24,6 +24,8 @@
 #include <prjxray/xilinx/configuration_packet.h>
 #include <prjxray/xilinx/configuration_register.h>
 #include <prjxray/xilinx/frames.h>
+#include <prjxray/xilinx/xc7series/command.h>
+#include <prjxray/xilinx/xc7series/crc.h>
 #include <yaml-cpp/yaml.h>
 
 using namespace prjxray::xilinx;
@@ -1049,4 +1051,196 @@ TEST(ConfigurationTest, CompressFramesRejectsACompressedPackage) {
 		EXPECT_EQ(packets, compressed);
 		EXPECT_EQ(packet_data, compressed_data);
 	}
+}
+
+static uint32_t ComputeExpectedCrc(
+    const Series7::ConfigurationPackage& packets,
+    uint32_t* out_crc_packet_val,
+    size_t* out_crc_packet_count) {
+	using Reg = Series7::ConfRegType;
+	using Packet = ConfigurationPacket<Reg>;
+	uint32_t crc = 0;
+	uint32_t checked_crc = 0;
+	auto last_reg = Reg::CRC;
+	*out_crc_packet_count = 0;
+	*out_crc_packet_val = 0;
+	for (const auto& packet : packets) {
+		if (packet->opcode() != Packet::Opcode::Write) {
+			continue;
+		}
+		if (packet->header_type() == TYPE1) {
+			last_reg = packet->address();
+		}
+		const Reg reg = last_reg;
+		if (reg == Reg::CMD && packet->data().size() == 1 &&
+		    packet->data()[0] ==
+		        static_cast<uint32_t>(xc7series::Command::RCRC)) {
+			crc = 0;
+			continue;
+		}
+		if (reg == Reg::CRC && packet->data().size() == 1) {
+			*out_crc_packet_val = packet->data()[0];
+			checked_crc = crc;
+			++(*out_crc_packet_count);
+			continue;
+		}
+		for (uint32_t word : packet->data()) {
+			crc = xc7series::icap_crc(static_cast<uint32_t>(reg),
+			                          word, crc);
+		}
+	}
+	return checked_crc;
+}
+
+TEST(ConfigurationTest, SetEnableFallbackTogglesCtl0Bit10) {
+	const auto addresses = TwoRowsAndABlockRamRow(2);
+	auto part =
+	    absl::optional<xc7series::Part>(xc7series::Part(0x1234, addresses));
+	Frames<Series7> frames;
+	for (const auto& addr : addresses) {
+		frames.getFrames()[addr] = std::vector<uint32_t>(101, 0);
+	}
+	auto packet_data =
+	    Configuration<Series7>::createType2ConfigurationPacketData(
+	        frames.getFrames(), part);
+	Series7::ConfigurationPackage packets;
+	Configuration<Series7>::createConfigurationPackage(packets, packet_data,
+	                                                   part);
+
+	Configuration<Series7>::setEnableFallback(packets, true);
+	size_t ctl0_count = 0;
+	for (const auto& packet : packets) {
+		if (packet->address() == Series7::ConfRegType::CTL0 &&
+		    packet->data().size() == 1) {
+			EXPECT_EQ(packet->data()[0], 0x101u);
+			++ctl0_count;
+		}
+	}
+	EXPECT_EQ(ctl0_count, 2u);
+
+	Configuration<Series7>::setEnableFallback(packets, false);
+	for (const auto& packet : packets) {
+		if (packet->address() == Series7::ConfRegType::CTL0 &&
+		    packet->data().size() == 1) {
+			EXPECT_EQ(packet->data()[0], 0x501u);
+		}
+	}
+}
+
+TEST(ConfigurationTest, SetWatchdogTimerAndWarmBootStartAddress) {
+	const auto addresses = TwoRowsAndABlockRamRow(2);
+	auto part =
+	    absl::optional<xc7series::Part>(xc7series::Part(0x1234, addresses));
+	Frames<Series7> frames;
+	for (const auto& addr : addresses) {
+		frames.getFrames()[addr] = std::vector<uint32_t>(101, 0);
+	}
+	auto packet_data =
+	    Configuration<Series7>::createType2ConfigurationPacketData(
+	        frames.getFrames(), part);
+	Series7::ConfigurationPackage packets;
+	Configuration<Series7>::createConfigurationPackage(packets, packet_data,
+	                                                   part);
+
+	constexpr uint32_t kTimerCfgMon = 0x40280000u;
+	constexpr uint32_t kWbstarAddr = 0x00BE0000u;
+	Configuration<Series7>::setWatchdogTimer(packets, kTimerCfgMon);
+	Configuration<Series7>::setWarmBootStartAddress(packets, kWbstarAddr);
+
+	size_t timer_hits = 0;
+	size_t wbstar_hits = 0;
+	for (const auto& packet : packets) {
+		if (packet->address() == Series7::ConfRegType::TIMER &&
+		    packet->data().size() == 1) {
+			EXPECT_EQ(packet->data()[0], kTimerCfgMon);
+			++timer_hits;
+		}
+		if (packet->address() == Series7::ConfRegType::WBSTAR &&
+		    packet->data().size() == 1) {
+			EXPECT_EQ(packet->data()[0], kWbstarAddr);
+			++wbstar_hits;
+		}
+	}
+	EXPECT_EQ(timer_hits, 1u);
+	EXPECT_EQ(wbstar_hits, 1u);
+}
+
+TEST(ConfigurationTest, EnableCrcComputesHardwareCrc32c) {
+	const auto addresses = TwoRowsAndABlockRamRow(2);
+	auto part =
+	    absl::optional<xc7series::Part>(xc7series::Part(0x1234, addresses));
+	Frames<Series7> frames;
+	for (size_t i = 0; i < addresses.size(); ++i) {
+		frames.getFrames()[addresses[i]] =
+		    std::vector<uint32_t>(101, 0x12340000u + i);
+	}
+	auto packet_data =
+	    Configuration<Series7>::createType2ConfigurationPacketData(
+	        frames.getFrames(), part);
+	Series7::ConfigurationPackage packets;
+	Configuration<Series7>::createConfigurationPackage(packets, packet_data,
+	                                                   part);
+	Configuration<Series7>::enableCrc(packets);
+
+	uint32_t crc_pkt_val = 0;
+	size_t crc_pkt_cnt = 0;
+	const uint32_t expected_crc =
+	    ComputeExpectedCrc(packets, &crc_pkt_val, &crc_pkt_cnt);
+	EXPECT_EQ(crc_pkt_cnt, 1u);
+	EXPECT_EQ(crc_pkt_val, expected_crc);
+	EXPECT_NE(crc_pkt_val, 0u);
+
+	// Enabling CRC twice must be rejected.
+	EXPECT_THROW(Configuration<Series7>::enableCrc(packets),
+	             std::invalid_argument);
+
+	// Flipping a single frame bit must change the computed CRC.
+	frames.getFrames()[addresses[0]][0] ^= 1u;
+	auto packet_data_flipped =
+	    Configuration<Series7>::createType2ConfigurationPacketData(
+	        frames.getFrames(), part);
+	Series7::ConfigurationPackage packets_flipped;
+	Configuration<Series7>::createConfigurationPackage(
+	    packets_flipped, packet_data_flipped, part);
+	Configuration<Series7>::enableCrc(packets_flipped);
+
+	uint32_t crc_flipped_val = 0;
+	size_t crc_flipped_cnt = 0;
+	const uint32_t expected_flipped = ComputeExpectedCrc(
+	    packets_flipped, &crc_flipped_val, &crc_flipped_cnt);
+	EXPECT_EQ(crc_flipped_cnt, 1u);
+	EXPECT_EQ(crc_flipped_val, expected_flipped);
+	EXPECT_NE(crc_flipped_val, crc_pkt_val);
+}
+
+TEST(ConfigurationTest, EnableCrcWorksWithFallbackTimerAndCompress) {
+	const auto addresses = TwoRowsAndABlockRamRow(4);
+	auto part =
+	    absl::optional<xc7series::Part>(xc7series::Part(0x1234, addresses));
+	Frames<Series7> frames;
+	for (size_t i = 0; i < addresses.size(); ++i) {
+		frames.getFrames()[addresses[i]] =
+		    std::vector<uint32_t>(101, (i % 2 == 0) ? 0xA5A5A5A5u : i);
+	}
+	auto packet_data =
+	    Configuration<Series7>::createType2ConfigurationPacketData(
+	        frames.getFrames(), part);
+	Series7::ConfigurationPackage packets;
+	Configuration<Series7>::createConfigurationPackage(packets, packet_data,
+	                                                   part);
+	Configuration<Series7>::setConfigRate(packets, 33);
+	Configuration<Series7>::compressFrames(packets, frames.getFrames(),
+	                                       packet_data);
+	Configuration<Series7>::setMatchCycle(packets, 7);
+	Configuration<Series7>::setEnableFallback(packets, true);
+	Configuration<Series7>::setWatchdogTimer(packets, 0x40280000u);
+	Configuration<Series7>::setWarmBootStartAddress(packets, 0x00BE0000u);
+	Configuration<Series7>::enableCrc(packets);
+
+	uint32_t crc_pkt_val = 0;
+	size_t crc_pkt_cnt = 0;
+	const uint32_t expected_crc =
+	    ComputeExpectedCrc(packets, &crc_pkt_val, &crc_pkt_cnt);
+	EXPECT_EQ(crc_pkt_cnt, 1u);
+	EXPECT_EQ(crc_pkt_val, expected_crc);
 }
