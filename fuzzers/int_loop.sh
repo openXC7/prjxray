@@ -62,6 +62,10 @@ while true; do
         echo "ERROR: timeout"
         exit 1
     fi
+    if [ -f $BUILD_DIR/todo/stalled ] ; then
+        echo "ERROR: TODO list stopped shrinking"
+        exit 1
+    fi
 
     ${MAKE} ITER=$i database
     if [ "$QUICK" = "Y" ] ; then
