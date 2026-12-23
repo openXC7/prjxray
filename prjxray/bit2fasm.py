@@ -14,8 +14,8 @@ Take bitstream .bit files and decode them to FASM.
 
 import contextlib
 import os
-import fasm
-import fasm.output
+import fasm_toolkit.old_fasm as fasm
+import fasm_toolkit.old_fasm.output
 from prjxray import fasm_disassembler
 from prjxray import bitstream
 from prjxray.db import Database
