@@ -138,6 +138,40 @@ class Configuration {
 	    typename ArchType::ConfigurationPackage& out_packets,
 	    uint32_t match_cycle);
 
+	// Enables or disables configuration fallback (UG470 CTL0 bit 10,
+	// ConfigFallback: 0 = enabled, 1 = disabled), like Vivado's
+	// BITSTREAM.CONFIG.CONFIGFALLBACK. Updates every CTL0 write in the
+	// package. Only Series-7 has it.
+	static void setEnableFallback(
+	    typename ArchType::ConfigurationPackage& out_packets,
+	    bool enable);
+
+	// Sets the watchdog timer register value (UG470 TIMER: bit 30
+	// TIMER_CFG_MON, bit 31 TIMER_USR_MON, bits [29:0] counter) verbatim
+	// in the header TIMER write. Unlike Vivado's
+	// BITSTREAM.CONFIG.TIMER_CFG, bit 30 is not added automatically. Only
+	// Series-7 has it.
+	static void setWatchdogTimer(
+	    typename ArchType::ConfigurationPackage& out_packets,
+	    uint32_t timer_value);
+
+	// Sets the Warm Boot Start Address register value (UG470 WBSTAR) in
+	// the header WBSTAR write. When trigger_iprog is true (default), also
+	// replaces the immediately following CMD NULL write with CMD IPROG so
+	// the FPGA jumps automatically on power-on, matching Vivado's
+	// BITSTREAM.CONFIG.NEXT_CONFIG_ADDR. Only Series-7 has it.
+	static void setWarmBootStartAddress(
+	    typename ArchType::ConfigurationPackage& out_packets,
+	    uint32_t wbstar,
+	    bool trigger_iprog = true);
+
+	// Replaces the post-frame RCRC command with a hardware CRC32C check
+	// packet computed over all register writes since the preceding RCRC,
+	// like Vivado's BITSTREAM.GENERAL.CRC=Enable. Call this last, after
+	// all other header and frame transformations. Only Series-7 has it.
+	static void enableCrc(
+	    typename ArchType::ConfigurationPackage& out_packets);
+
 	Configuration(const typename ArchType::Part& part,
 	              std::map<typename ArchType::FrameAddress,
 	                       std::vector<uint32_t>>* frames)

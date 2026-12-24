@@ -7,8 +7,12 @@
  *
  * SPDX-License-Identifier: ISC
  */
+#include <cctype>
+#include <cerrno>
+#include <cstdlib>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <set>
 #include <type_traits>
 
@@ -59,8 +63,59 @@ DEFINE_bool(compress,
             "Write equal frames once and copy them, like Vivado's "
             "BITSTREAM.GENERAL.COMPRESS, for a smaller bitstream. "
             "Series7 only.");
+DEFINE_bool(enable_fallback,
+            false,
+            "Enable configuration fallback (clear CTL0 bit 10), like "
+            "Vivado's BITSTREAM.CONFIG.CONFIGFALLBACK=Enable. Series7 only.");
+DEFINE_string(
+    timer_cfg,
+    "",
+    "Raw 32-bit value written verbatim to the TIMER register (decimal or 0x "
+    "hex; unlike Vivado's BITSTREAM.CONFIG.TIMER_CFG, bit 30 TIMER_CFG_MON "
+    "is not added automatically, so pass e.g. 0x40280000 to enable the "
+    "configuration watchdog). Series7 only.");
+DEFINE_string(
+    wbstar,
+    "",
+    "32-bit value for the WBSTAR register (decimal or 0x hex, e.g. "
+    "0x00BE0000); also turns the following CMD NULL write into IPROG so "
+    "the FPGA jumps automatically, like Vivado's "
+    "BITSTREAM.CONFIG.NEXT_CONFIG_ADDR. Series7 only.");
+DEFINE_bool(enable_crc,
+            false,
+            "Replace the post-frame RCRC with a computed hardware CRC32C "
+            "check, like Vivado's BITSTREAM.GENERAL.CRC=Enable. "
+            "Series7 only.");
 
 namespace xilinx = prjxray::xilinx;
+
+static absl::optional<uint32_t> parseUint32Flag(const std::string& text) {
+	if (text.empty() ||
+	    !std::isdigit(static_cast<unsigned char>(text[0]))) {
+		return absl::nullopt;
+	}
+	int base = 10;
+	const char* start = text.c_str();
+	if (text.size() >= 2 && text[0] == '0' &&
+	    (text[1] == 'x' || text[1] == 'X')) {
+		if (text.size() == 2) {
+			return absl::nullopt;
+		}
+		base = 16;
+		start += 2;
+		if (!std::isxdigit(static_cast<unsigned char>(*start))) {
+			return absl::nullopt;
+		}
+	}
+	char* end = nullptr;
+	errno = 0;
+	unsigned long long val = std::strtoull(start, &end, base);
+	if (errno != 0 || end != text.c_str() + text.size() ||
+	    val > std::numeric_limits<uint32_t>::max()) {
+		return absl::nullopt;
+	}
+	return static_cast<uint32_t>(val);
+}
 
 // Returns the MATCH_CYCLE field of COR0 for --match_cycle, or nothing if the
 // option is not valid.
@@ -90,10 +145,14 @@ struct Frames2BitWriter {
 		    std::is_same<ArchType, xilinx::Series7>::value;
 		if (!is_series7 &&
 		    (FLAGS_spi_buswidth || FLAGS_spi_32bit_addr ||
-		     FLAGS_configrate || FLAGS_compress)) {
+		     FLAGS_configrate || FLAGS_compress ||
+		     FLAGS_enable_fallback || !FLAGS_timer_cfg.empty() ||
+		     !FLAGS_wbstar.empty() || FLAGS_enable_crc)) {
 			std::cerr
-			    << "--spi_buswidth, --spi_32bit_addr, --configrate "
-			       "and --compress are only supported for Series7"
+			    << "--spi_buswidth, --spi_32bit_addr, "
+			       "--configrate, --compress, --enable_fallback, "
+			       "--timer_cfg, --wbstar and --enable_crc are "
+			       "only supported for Series7"
 			    << std::endl;
 			return 1;
 		}
@@ -205,6 +264,39 @@ struct Frames2BitWriter {
 			        frames.getFrames());
 			xilinx::Configuration<ArchType>::setMatchCycle(
 			    configuration_package, *parseMatchCycle(uses_dci));
+			if (FLAGS_enable_fallback) {
+				xilinx::Configuration<ArchType>::
+				    setEnableFallback(configuration_package,
+				                      true);
+			}
+			if (!FLAGS_timer_cfg.empty()) {
+				auto timer_val =
+				    parseUint32Flag(FLAGS_timer_cfg);
+				if (!timer_val) {
+					std::cerr
+					    << "Invalid --timer_cfg value: "
+					    << FLAGS_timer_cfg << std::endl;
+					return 1;
+				}
+				xilinx::Configuration<ArchType>::
+				    setWatchdogTimer(configuration_package,
+				                     *timer_val);
+			}
+			if (!FLAGS_wbstar.empty()) {
+				auto wbstar_val = parseUint32Flag(FLAGS_wbstar);
+				if (!wbstar_val) {
+					std::cerr << "Invalid --wbstar value: "
+					          << FLAGS_wbstar << std::endl;
+					return 1;
+				}
+				xilinx::Configuration<ArchType>::
+				    setWarmBootStartAddress(
+				        configuration_package, *wbstar_val);
+			}
+			if (FLAGS_enable_crc) {
+				xilinx::Configuration<ArchType>::enableCrc(
+				    configuration_package);
+			}
 		}
 
 		// Write bitstream
