@@ -890,19 +890,52 @@ void Configuration<Series7>::setWatchdogTimer(
 template <>
 void Configuration<Series7>::setWarmBootStartAddress(
     Series7::ConfigurationPackage& out_packets,
-    uint32_t wbstar) {
+    uint32_t wbstar,
+    bool trigger_iprog) {
 	using ConfigurationRegister = Series7::ConfRegType;
 	using Packet = ConfigurationPacket<ConfigurationRegister>;
-	for (auto& packet : out_packets) {
-		if (packet->opcode() == Packet::Opcode::Write &&
-		    packet->address() == ConfigurationRegister::WBSTAR &&
-		    packet->data().size() == 1) {
-			packet.reset(new ConfigurationPacketWithPayload<
-			             1, ConfigurationRegister>(
-			    Packet::Opcode::Write,
-			    ConfigurationRegister::WBSTAR, {wbstar}));
-			return;
+	for (size_t i = 0; i < out_packets.size(); ++i) {
+		auto& packet = out_packets[i];
+		if (packet->opcode() != Packet::Opcode::Write ||
+		    packet->address() != ConfigurationRegister::WBSTAR ||
+		    packet->data().size() != 1) {
+			continue;
 		}
+		if (trigger_iprog) {
+			bool has_cmd_after = (i + 1 < out_packets.size());
+			if (has_cmd_after) {
+				const auto& next = out_packets[i + 1];
+				const uint32_t cmd_nop = static_cast<uint32_t>(
+				    xc7series::Command::NOP);
+				const uint32_t cmd_iprog =
+				    static_cast<uint32_t>(
+				        xc7series::Command::IPROG);
+				has_cmd_after =
+				    (next->opcode() == Packet::Opcode::Write &&
+				     next->address() ==
+				         ConfigurationRegister::CMD &&
+				     next->data().size() == 1 &&
+				     (next->data()[0] == cmd_nop ||
+				      next->data()[0] == cmd_iprog));
+			}
+			if (!has_cmd_after) {
+				throw std::invalid_argument(
+				    "configuration package has no CMD NULL "
+				    "write after WBSTAR");
+			}
+			out_packets[i + 1].reset(
+			    new ConfigurationPacketWithPayload<
+			        1, ConfigurationRegister>(
+			        Packet::Opcode::Write,
+			        ConfigurationRegister::CMD,
+			        {static_cast<uint32_t>(
+			            xc7series::Command::IPROG)}));
+		}
+		packet.reset(new ConfigurationPacketWithPayload<
+		             1, ConfigurationRegister>(
+		    Packet::Opcode::Write, ConfigurationRegister::WBSTAR,
+		    {wbstar}));
+		return;
 	}
 	throw std::invalid_argument(
 	    "configuration package has no WBSTAR write");

@@ -70,15 +70,17 @@ DEFINE_bool(enable_fallback,
 DEFINE_string(
     timer_cfg,
     "",
-    "32-bit value for the TIMER register (decimal or 0x hex, e.g. 0x40280000 "
-    "for TIMER_CFG_MON watchdog), like Vivado's BITSTREAM.CONFIG.TIMER_CFG. "
-    "Series7 only.");
+    "Raw 32-bit value written verbatim to the TIMER register (decimal or 0x "
+    "hex; unlike Vivado's BITSTREAM.CONFIG.TIMER_CFG, bit 30 TIMER_CFG_MON "
+    "is not added automatically, so pass e.g. 0x40280000 to enable the "
+    "configuration watchdog). Series7 only.");
 DEFINE_string(
     wbstar,
     "",
     "32-bit value for the WBSTAR register (decimal or 0x hex, e.g. "
-    "0x00BE0000), like Vivado's BITSTREAM.CONFIG.NEXT_CONFIG_ADDR. "
-    "Series7 only.");
+    "0x00BE0000); also turns the following CMD NULL write into IPROG so "
+    "the FPGA jumps automatically, like Vivado's "
+    "BITSTREAM.CONFIG.NEXT_CONFIG_ADDR. Series7 only.");
 DEFINE_bool(enable_crc,
             false,
             "Replace the post-frame RCRC with a computed hardware CRC32C "

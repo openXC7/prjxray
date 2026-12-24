@@ -1151,7 +1151,9 @@ TEST(ConfigurationTest, SetWatchdogTimerAndWarmBootStartAddress) {
 
 	size_t timer_hits = 0;
 	size_t wbstar_hits = 0;
-	for (const auto& packet : packets) {
+	size_t iprog_hits = 0;
+	for (size_t i = 0; i < packets.size(); ++i) {
+		const auto& packet = packets[i];
 		if (packet->address() == Series7::ConfRegType::TIMER &&
 		    packet->data().size() == 1) {
 			EXPECT_EQ(packet->data()[0], kTimerCfgMon);
@@ -1161,10 +1163,102 @@ TEST(ConfigurationTest, SetWatchdogTimerAndWarmBootStartAddress) {
 		    packet->data().size() == 1) {
 			EXPECT_EQ(packet->data()[0], kWbstarAddr);
 			++wbstar_hits;
+			ASSERT_LT(i + 1, packets.size());
+			const auto& next = packets[i + 1];
+			EXPECT_EQ(
+			    next->opcode(),
+			    ConfigurationPacket<Series7::ConfRegType>::Opcode::
+			        Write);
+			EXPECT_EQ(next->address(), Series7::ConfRegType::CMD);
+			ASSERT_EQ(next->data().size(), 1u);
+			EXPECT_EQ(next->data()[0],
+			          static_cast<uint32_t>(
+			              xc7series::Command::IPROG));
+			++iprog_hits;
 		}
 	}
 	EXPECT_EQ(timer_hits, 1u);
 	EXPECT_EQ(wbstar_hits, 1u);
+	EXPECT_EQ(iprog_hits, 1u);
+}
+
+TEST(ConfigurationTest, SetWarmBootStartAddressSupportsNoIprogAtomicErrorAndCrc) {
+	using Reg = Series7::ConfRegType;
+
+	const auto addresses = TwoRowsAndABlockRamRow(2);
+	auto part =
+	    absl::optional<xc7series::Part>(xc7series::Part(0x1234, addresses));
+	Frames<Series7> frames;
+	for (size_t i = 0; i < addresses.size(); ++i) {
+		frames.getFrames()[addresses[i]] =
+		    std::vector<uint32_t>(101, 0x00110000u + i);
+	}
+	auto packet_data =
+	    Configuration<Series7>::createType2ConfigurationPacketData(
+	        frames.getFrames(), part);
+
+	// 1. trigger_iprog = false leaves the following CMD write as NOP.
+	{
+		Series7::ConfigurationPackage packets;
+		Configuration<Series7>::createConfigurationPackage(
+		    packets, packet_data, part);
+		Configuration<Series7>::setWarmBootStartAddress(
+		    packets, 0x00BE0000u, false);
+		bool saw_wbstar = false;
+		for (size_t i = 0; i < packets.size(); ++i) {
+			if (packets[i]->address() == Reg::WBSTAR &&
+			    packets[i]->data().size() == 1) {
+				saw_wbstar = true;
+				EXPECT_EQ(packets[i]->data()[0], 0x00BE0000u);
+				ASSERT_LT(i + 1, packets.size());
+				EXPECT_EQ(packets[i + 1]->address(), Reg::CMD);
+				ASSERT_EQ(packets[i + 1]->data().size(), 1u);
+				EXPECT_EQ(
+				    packets[i + 1]->data()[0],
+				    static_cast<uint32_t>(
+				        xc7series::Command::NOP));
+			}
+		}
+		EXPECT_TRUE(saw_wbstar);
+	}
+
+	// 2. Missing CMD NULL after WBSTAR throws and leaves WBSTAR unchanged.
+	{
+		Series7::ConfigurationPackage packets;
+		Configuration<Series7>::createConfigurationPackage(
+		    packets, packet_data, part);
+		size_t wbstar_idx = packets.size();
+		for (size_t i = 0; i < packets.size(); ++i) {
+			if (packets[i]->address() == Reg::WBSTAR &&
+			    packets[i]->data().size() == 1) {
+				wbstar_idx = i;
+				break;
+			}
+		}
+		ASSERT_LT(wbstar_idx + 1, packets.size());
+		packets.erase(packets.begin() + wbstar_idx + 1);
+		EXPECT_THROW(
+		    Configuration<Series7>::setWarmBootStartAddress(
+		        packets, 0x00BE0000u, true),
+		    std::invalid_argument);
+		EXPECT_EQ(packets[wbstar_idx]->data()[0], 0x0u);
+	}
+
+	// 3. WBSTAR + IPROG followed by enableCrc emits a matching CRC32C.
+	{
+		Series7::ConfigurationPackage packets;
+		Configuration<Series7>::createConfigurationPackage(
+		    packets, packet_data, part);
+		Configuration<Series7>::setWarmBootStartAddress(
+		    packets, 0x00BE0000u, true);
+		Configuration<Series7>::enableCrc(packets);
+		uint32_t crc_pkt_val = 0;
+		size_t crc_pkt_cnt = 0;
+		const uint32_t expected_crc =
+		    ComputeExpectedCrc(packets, &crc_pkt_val, &crc_pkt_cnt);
+		EXPECT_EQ(crc_pkt_cnt, 1u);
+		EXPECT_EQ(crc_pkt_val, expected_crc);
+	}
 }
 
 TEST(ConfigurationTest, EnableCrcComputesHardwareCrc32c) {
