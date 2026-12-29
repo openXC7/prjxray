@@ -201,14 +201,17 @@ CLBLM_L_X10Y102.SLICEM_X0.SRUSEDMUX 1
         '''
         bits = frm2bits(
             self.fasm2frames('RIOB33_X60Y1.IOB_Y0.SOMETHING.STEPDOWN\n'))
-        # RIOB33.IOB_Y*.SOMETHING.STEPDOWN is 00_03 and HCLK_IOI3.STEPDOWN
-        # 00_16: word 2 of RIOB33_X60Y1, word 6 of RIOB33_X60Y3 and word 50
-        # of HCLK_IOI3_X150Y26, all in frame 0x00402000.
+        # STEPDOWN is 00_67 for RIOB33.IOB_Y0, 00_03 for RIOB33.IOB_Y1 and
+        # 00_16 for HCLK_IOI3: words 4 and 2 of RIOB33_X60Y1, words 8 and 6
+        # of RIOB33_X60Y3 and word 50 of HCLK_IOI3_X150Y26, all in frame
+        # 0x00402000.
         self.assertEqual(
-            {(0x00402000, 2, 3), (0x00402000, 6, 3), (0x00402000, 50, 16)},
-            {b
-             for b in bits
-             if b[0] == 0x00402000})
+            {
+                (0x00402000, 2, 3), (0x00402000, 4, 3), (0x00402000, 6, 3),
+                (0x00402000, 8, 3), (0x00402000, 50, 16)
+            }, {b
+                for b in bits
+                if b[0] == 0x00402000})
 
     def test_stepdown_2(self):
         self.bitread_frm_equals(
@@ -314,6 +317,21 @@ CLBLM_L_X10Y102.SLICEM_X0.SRUSEDMUX 1
                 self.assertEqual(
                     bits, {(0x00400000, 0, 1), (0x00400000, 99, 1)})
                 self.assertNotIn('outside the tile', stderr)
+
+    def test_sing_cleared_bit_outside(self):
+        '''A bit the feature clears outside the tile does not leave it out'''
+        # IN_SSTL sets a bit of its own site and clears one of the partner
+        # site, like RIOB18.IOB_Y1.SSTL12_SSTL135_SSTL15.IN.
+        for strict in (False, True):
+            with self.subTest(strict=strict):
+                bits, stderr = self.fasm2frames_stderr(
+                    'LIOB33_SING_X0Y0.IOB_Y0.SOMETHING.IN_SSTL\n'
+                    'LIOB33_SING_X0Y49.IOB_Y1.SOMETHING.IN_SSTL\n',
+                    strict=strict)
+                self.assertEqual(
+                    bits, {(0x00400000, 0, 6), (0x00400000, 99, 6)})
+                self.assertNotIn('outside the tile', stderr)
+                self.assertNotIn('invalid word address', stderr)
 
     def test_main_strict(self):
         '''main() --strict reports a feature outside its tile and fails'''

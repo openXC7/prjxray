@@ -272,6 +272,11 @@ class FasmAssembler(object):
         # so don't write them either. A tile's own segbits are left alone,
         # since some of them do have bits outside the tile's words (for
         # example virtex7 HCLK_IOI.STEPDOWN).
+        #
+        # A bit outside the tile that the feature clears is skipped: it only
+        # tells the feature from one of the partner site, which isn't there.
+        # RIOB18.IOB_Y1.SSTL12_SSTL135_SSTL15.IN has one, and is the only
+        # row that turns on an SSTL input at the top of an HP bank.
         aliased = isinstance(segbits, TileSegbitsAlias)
 
         def in_tile(block_type, bit):
@@ -283,7 +288,7 @@ class FasmAssembler(object):
 
         outside = {}
         for block_type, bit in feature_bits:
-            if not in_tile(block_type, bit):
+            if bit.isset and not in_tile(block_type, bit):
                 outside.setdefault(block_type, set()).add(
                     bit.word_bit // bitstream.WORD_SIZE_BITS)
         if outside:
@@ -306,7 +311,8 @@ class FasmAssembler(object):
         any_bits = set()
         for block_type, bit in feature_bits:
             any_bits.add(block_type)
-            update_segbit(bit)
+            if in_tile(block_type, bit):
+                update_segbit(bit)
 
         for block_type in any_bits:
             # Mark all frames used by this tile as in use.
