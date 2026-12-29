@@ -213,9 +213,12 @@ values, and they can be given on the command line:
     ``--zero-entries --timeout-iters 50``: stop when no unsolved PIPs are
     left, and fail after 50 iterations. The other options are
     ``--zero-entries-filter`` (count only the unsolved PIPs that match a
-    regular expression), ``--min-iters``, ``--max-iters`` and
+    regular expression), ``--min-iters``, ``--max-iters``,
     ``--min-progress`` (stop when an iteration solves no more than that
-    many PIPs). For example ``050-pip-seed`` uses
+    many PIPs), and ``--min-progress-failure`` with
+    ``--min-progress-timeout`` (fail when fewer than the first number of
+    PIPs were solved over the last iterations, as many as the second
+    number). For example ``050-pip-seed`` uses
     ``--max-iters 12 --min-progress 50``.
 
 -   ``MAKETODO_FLAGS`` - the arguments of ``fuzzers/int_maketodo.py``,
@@ -235,6 +238,9 @@ The loop leaves these files in ``build``:
 
 -   ``todo/timeout`` - written when the loop passes ``--timeout-iters``;
     ``int_loop.sh`` then stops with an error.
+
+-   ``todo/stalled`` - written when the loop fails because of
+    ``--min-progress-failure``; ``int_loop.sh`` stops with an error too.
 
 For example::
 
