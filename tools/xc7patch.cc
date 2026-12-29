@@ -97,9 +97,12 @@ struct BitstreamPatcher {
 		if (!bitstream_config.ok()) {
 			std::cerr << bitstream_config.status().message()
 			          << std::endl;
-			std::cerr
-			    << "Bitstream does not appear to be for this part"
-			    << std::endl;
+			if (absl::IsInvalidArgument(
+			        bitstream_config.status())) {
+				std::cerr << "Bitstream does not appear to be "
+				             "for this part"
+				          << std::endl;
+			}
 			return 1;
 		}
 

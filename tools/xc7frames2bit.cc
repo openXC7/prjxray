@@ -9,7 +9,11 @@
  */
 #include <iomanip>
 #include <iostream>
+#include <set>
+#include <type_traits>
 
+#include <absl/strings/match.h>
+#include <absl/types/optional.h>
 #include <gflags/gflags.h>
 #include <prjxray/xilinx/architectures.h>
 #include <prjxray/xilinx/bitstream_writer.h>
@@ -24,16 +28,90 @@ DEFINE_string(
     "bitstream.  Each line in the file is of the form: "
     "<frame_address> <word1>,...,<word101>.");
 DEFINE_string(output_file, "", "Write bitstream to file");
+DEFINE_string(match_cycle,
+              "Auto",
+              "Startup phase that waits for DCI to match, like Vivado's "
+              "BITSTREAM.STARTUP.MATCH_CYCLE: Auto, NoWait or 0 to 6. Auto "
+              "is 2 if the frames use DCI and NoWait if not. Series7 only.");
 DEFINE_string(architecture,
               "Series7",
               "Architecture of the provided bitstream");
+DEFINE_int32(spi_buswidth,
+             0,
+             "SPI flash bus width the device switches to after reading the "
+             "start of the bitstream: 1, 2 or 4, like Vivado's "
+             "BITSTREAM.CONFIG.SPI_BUSWIDTH. 0 (the default) adds no "
+             "packets for it, as Vivado does when the property is not "
+             "set. Series7 only.");
+DEFINE_bool(spi_32bit_addr,
+            false,
+            "Read the SPI flash with 32-bit addresses, like Vivado's "
+            "BITSTREAM.CONFIG.SPI_32BIT_ADDR. Without --spi_buswidth "
+            "the bus width is 1, as in Vivado. Series7 only.");
+DEFINE_int32(configrate,
+             0,
+             "Master configuration clock rate in MHz, like Vivado's "
+             "BITSTREAM.CONFIG.CONFIGRATE: 3, 6, 9, 12, 16, 22, 26, 33, "
+             "40, 50 or 66. 0 (the default) keeps the device default, "
+             "3 MHz. Series7 only.");
+DEFINE_bool(compress,
+            false,
+            "Write equal frames once and copy them, like Vivado's "
+            "BITSTREAM.GENERAL.COMPRESS, for a smaller bitstream. "
+            "Series7 only.");
 
 namespace xilinx = prjxray::xilinx;
+
+// Returns the MATCH_CYCLE field of COR0 for --match_cycle, or nothing if the
+// option is not valid.
+static absl::optional<uint32_t> parseMatchCycle(bool uses_dci) {
+	constexpr uint32_t kNoWait = 7;
+	if (absl::EqualsIgnoreCase(FLAGS_match_cycle, "Auto")) {
+		// What Vivado writes.
+		return uses_dci ? 2 : kNoWait;
+	}
+	if (absl::EqualsIgnoreCase(FLAGS_match_cycle, "NoWait")) {
+		return kNoWait;
+	}
+	const bool is_phase = FLAGS_match_cycle.size() == 1 &&
+	                      FLAGS_match_cycle[0] >= '0' &&
+	                      FLAGS_match_cycle[0] <= '6';
+	if (is_phase) {
+		return FLAGS_match_cycle[0] - '0';
+	}
+	return absl::nullopt;
+}
 
 struct Frames2BitWriter {
 	template <typename T>
 	int operator()(T& arg) {
 		using ArchType = std::decay_t<decltype(arg)>;
+		constexpr bool is_series7 =
+		    std::is_same<ArchType, xilinx::Series7>::value;
+		if (!is_series7 &&
+		    (FLAGS_spi_buswidth || FLAGS_spi_32bit_addr ||
+		     FLAGS_configrate || FLAGS_compress)) {
+			std::cerr
+			    << "--spi_buswidth, --spi_32bit_addr, --configrate "
+			       "and --compress are only supported for Series7"
+			    << std::endl;
+			return 1;
+		}
+		if (FLAGS_spi_buswidth != 0 && FLAGS_spi_buswidth != 1 &&
+		    FLAGS_spi_buswidth != 2 && FLAGS_spi_buswidth != 4) {
+			std::cerr << "--spi_buswidth must be 1, 2 or 4"
+			          << std::endl;
+			return 1;
+		}
+		const std::set<int> config_rates{0,  3,  6,  9,  12, 16,
+		                                 22, 26, 33, 40, 50, 66};
+		if (!config_rates.count(FLAGS_configrate)) {
+			std::cerr << "--configrate must be one of 3, 6, 9, 12, "
+			             "16, 22, 26, 33, 40, 50 or 66"
+			          << std::endl;
+			return 1;
+		}
+
 		auto part = ArchType::Part::FromFile(FLAGS_part_file);
 		if (!part) {
 			std::cerr << "Part file " << FLAGS_part_file
@@ -94,13 +172,48 @@ struct Frames2BitWriter {
 		typename ArchType::ConfigurationPackage configuration_package;
 		xilinx::Configuration<ArchType>::createConfigurationPackage(
 		    configuration_package, configuration_packet_data, part);
+		if constexpr (is_series7) {
+			// Vivado sets the bus width to 1 when only
+			// SPI_32BIT_ADDR is given.
+			if (FLAGS_spi_buswidth || FLAGS_spi_32bit_addr) {
+				xilinx::Configuration<ArchType>::
+				    addSpiReadOptions(configuration_package,
+				                      FLAGS_spi_buswidth
+				                          ? FLAGS_spi_buswidth
+				                          : 1,
+				                      FLAGS_spi_32bit_addr);
+			}
+			if (FLAGS_configrate) {
+				xilinx::Configuration<ArchType>::setConfigRate(
+				    configuration_package, FLAGS_configrate);
+			}
+			if (FLAGS_compress) {
+				xilinx::Configuration<ArchType>::compressFrames(
+				    configuration_package, frames.getFrames(),
+				    configuration_packet_data);
+			}
+		}
+		// Vivado pads a bitstream for 32-bit SPI addresses with
+		// 256 more 0xFF bytes before the bus width detection
+		// pattern.
+		const size_t extra_padding_words =
+		    FLAGS_spi_32bit_addr ? 256 / sizeof(uint32_t) : 0;
+
+		if constexpr (std::is_same<ArchType, xilinx::Series7>::value) {
+			const bool uses_dci =
+			    xilinx::Configuration<ArchType>::usesDci(
+			        frames.getFrames());
+			xilinx::Configuration<ArchType>::setMatchCycle(
+			    configuration_package, *parseMatchCycle(uses_dci));
+		}
 
 		// Write bitstream
 		auto bitstream_writer =
 		    xilinx::BitstreamWriter<ArchType>(configuration_package);
 		if (bitstream_writer.writeBitstream(
 		        configuration_package, FLAGS_part_name, FLAGS_frm_file,
-		        "xc7frames2bit", FLAGS_output_file)) {
+		        "xc7frames2bit", FLAGS_output_file,
+		        extra_padding_words)) {
 			std::cerr << "Failed to write bitstream" << std::endl
 			          << "Exitting" << std::endl;
 			return 1;
@@ -112,6 +225,12 @@ struct Frames2BitWriter {
 int main(int argc, char* argv[]) {
 	gflags::SetUsageMessage(argv[0]);
 	gflags::ParseCommandLineFlags(&argc, &argv, true);
+	const bool match_cycle_is_valid = parseMatchCycle(false).has_value();
+	if (!match_cycle_is_valid) {
+		std::cerr << "--match_cycle must be Auto, NoWait or 0 to 6"
+		          << std::endl;
+		return 1;
+	}
 	xilinx::Architecture::Container arch_container =
 	    xilinx::ArchitectureFactory::create_architecture(
 	        FLAGS_architecture);

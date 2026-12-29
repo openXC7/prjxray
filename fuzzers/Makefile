@@ -188,6 +188,10 @@ $(eval $(call fuzzer,042-clk-bufg-config,005-tilegrid,all))
 $(eval $(call fuzzer,043-clk-rebuf-pips,005-tilegrid,all))
 $(eval $(call fuzzer,044-clk-bufg-pips,046-clk-bufg-muxed-pips,all))
 $(eval $(call fuzzer,045-hclk-cmt-pips,005-tilegrid,all))
+# 045c: the PHASER_IN route-throughs and reference muxes of the CMT_TOP
+# UPPER_B / LOWER_T tiles, whose bits entries 005-tilegrid's cmt_upper_b and
+# cmt_lower_t add.
+$(eval $(call fuzzer,045c-cmt-top-phaser,005-tilegrid,all))
 $(eval $(call fuzzer,046-clk-bufg-muxed-pips,005-tilegrid,all))
 ifeq ($(HAS_HIGH_RANGE_BANKS),1)
 $(eval $(call fuzzer,047-hclk-ioi-pips,005-tilegrid,all))
@@ -217,6 +221,9 @@ $(eval $(call fuzzer,058-pip-hclk,005-tilegrid,all))
 # into files 045 and 058 own, so it runs after both.
 ifeq ($(HAS_HIGH_RANGE_BANKS),1)
 $(eval $(call fuzzer,039a-hclk-bufrclk-perfclk,005-tilegrid 045-hclk-cmt-pips 058-pip-hclk,all))
+# 045b reuses 045's helpers and 039a's filter, and adds rows to the
+# HCLK_CMT files both of them write, so it runs after both.
+$(eval $(call fuzzer,045b-hclk-cmt-bufmr,005-tilegrid 045-hclk-cmt-pips 039a-hclk-bufrclk-perfclk,all))
 endif
 $(eval $(call fuzzer,059-pip-byp-bounce,048-int-piplist,all))
 $(eval $(call fuzzer,060-bram-cascades,005-tilegrid,all))

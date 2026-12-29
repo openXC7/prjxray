@@ -5,7 +5,7 @@
 # https://opensource.org/licenses/ISC
 #
 # SPDX-License-Identifier: ISC
-N := 3
+N := 1
 SLICEL ?= N
 CLB_DBFIXUP=Y
 include ../clb.mk

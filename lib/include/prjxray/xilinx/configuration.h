@@ -10,10 +10,12 @@
 #ifndef PRJXRAY_LIB_XILINX_CONFIGURATION_H_
 #define PRJXRAY_LIB_XILINX_CONFIGURATION_H_
 
+#include <algorithm>
 #include <cstdint>
 #include <iomanip>
 #include <map>
 #include <sstream>
+#include <string>
 #include <type_traits>
 
 #include <absl/status/status.h>
@@ -38,6 +40,25 @@ inline absl::Status IdcodeMismatchError(uint32_t bitstream_idcode,
 	return absl::InvalidArgumentError(message.str());
 }
 
+// The error InitWithPackets returns when a compressed bitstream uses MFWR in a
+// way it does not know. Reading on would leave frames out.
+inline absl::Status UnsupportedMfwrError(const std::string& reason) {
+	return absl::UnimplementedError("Unsupported compressed bitstream: " +
+	                                reason);
+}
+
+// Returns whether a packet reads MFWR or uses the reserved opcode on it. Only
+// writes to MFWR are known; a NOP does nothing.
+template <typename ArchType>
+bool IsMfwrRead(
+    const ConfigurationPacket<typename ArchType::ConfRegType>& packet) {
+	using Opcode = typename ConfigurationPacket<
+	    typename ArchType::ConfRegType>::Opcode;
+	return packet.address() == ArchType::ConfRegType::MFWR &&
+	       packet.opcode() != Opcode::Write &&
+	       packet.opcode() != Opcode::NOP;
+}
+
 template <typename ArchType>
 class Configuration {
        public:
@@ -47,7 +68,8 @@ class Configuration {
 
 	// Returns a configuration, i.e. collection of frame addresses
 	// and corresponding data from a collection of configuration packets,
-	// or an error if the packets are not for this part.
+	// or an error if the packets are not for this part or use MFWR in a way
+	// that is not known.
 	template <typename Collection>
 	static absl::StatusOr<Configuration<ArchType>> InitWithPackets(
 	    const typename ArchType::Part& part,
@@ -63,11 +85,58 @@ class Configuration {
 	    const PacketData& packet_data,
 	    absl::optional<typename ArchType::Part>& part);
 
+	// Adds the packets that tell the device how to read the rest of the
+	// bitstream from SPI flash: the bus width (1, 2 or 4) and whether
+	// the flash takes 32-bit addresses. This matches what Vivado writes
+	// for BITSTREAM.CONFIG.SPI_BUSWIDTH and
+	// BITSTREAM.CONFIG.SPI_32BIT_ADDR: a write of the BSPI register and a
+	// BSPI_READ command right after the first packet. Call it after
+	// createConfigurationPackage. Only Series-7 has it.
+	static void addSpiReadOptions(
+	    typename ArchType::ConfigurationPackage& out_packets,
+	    int bus_width,
+	    bool address_32bit);
+
+	// Sets the master configuration clock rate in the COR0 write that
+	// createConfigurationPackage adds, like Vivado's
+	// BITSTREAM.CONFIG.CONFIGRATE. mhz must be one of the nominal rates
+	// Vivado accepts: 3, 6, 9, 12, 16, 22, 26, 33, 40, 50 or 66. Only
+	// Series-7 has it.
+	static void setConfigRate(
+	    typename ArchType::ConfigurationPackage& out_packets,
+	    int mhz);
+
+	// Makes the bitstream smaller, like Vivado's
+	// BITSTREAM.GENERAL.COMPRESS: in each row, frames with the same data
+	// are written once and then copied to the other addresses (MFWR).
+	// Call it after createConfigurationPackage. frames must have all the
+	// frames of the part. packet_data is the one
+	// createConfigurationPackage took: it is replaced by the frames that
+	// are still written, and the packets point to it. A package that is
+	// already compressed is an error. Only Series-7 has it.
+	static void compressFrames(
+	    typename ArchType::ConfigurationPackage& out_packets,
+	    const typename Frames<ArchType>::Frames2Data& frames,
+	    PacketData& packet_data);
+
 	// Returns the payload for a type 2 packet
 	// which allows for bigger payload compared to type 1.
 	static PacketData createType2ConfigurationPacketData(
 	    const typename Frames<ArchType>::Frames2Data& frames,
 	    absl::optional<typename ArchType::Part>& part);
+
+	// Returns whether the frames use DCI in any I/O bank. frames must have
+	// all the frames of the part. Only Series-7 has it.
+	static bool usesDci(
+	    const typename Frames<ArchType>::Frames2Data& frames);
+
+	// Sets the startup phase that waits for DCI to match, 0 to 6, or 7 not
+	// to wait, in the COR0 write that createConfigurationPackage adds.
+	// This is Vivado's BITSTREAM.STARTUP.MATCH_CYCLE. Only Series-7 has
+	// it.
+	static void setMatchCycle(
+	    typename ArchType::ConfigurationPackage& out_packets,
+	    uint32_t match_cycle);
 
 	Configuration(const typename ArchType::Part& part,
 	              std::map<typename ArchType::FrameAddress,
@@ -119,6 +188,23 @@ void Configuration<Series7>::createConfigurationPackage(
     absl::optional<Series7::Part>& part);
 
 template <>
+void Configuration<Series7>::addSpiReadOptions(
+    Series7::ConfigurationPackage& out_packets,
+    int bus_width,
+    bool address_32bit);
+
+template <>
+void Configuration<Series7>::setConfigRate(
+    Series7::ConfigurationPackage& out_packets,
+    int mhz);
+
+template <>
+void Configuration<Series7>::compressFrames(
+    Series7::ConfigurationPackage& out_packets,
+    const Frames<Series7>::Frames2Data& frames,
+    PacketData& packet_data);
+
+template <>
 void Configuration<UltraScale>::createConfigurationPackage(
     UltraScale::ConfigurationPackage& out_packets,
     const PacketData& packet_data,
@@ -129,6 +215,15 @@ void Configuration<UltraScalePlus>::createConfigurationPackage(
     UltraScalePlus::ConfigurationPackage& out_packets,
     const PacketData& packet_data,
     absl::optional<UltraScalePlus::Part>& part);
+
+template <>
+bool Configuration<Series7>::usesDci(
+    const Frames<Series7>::Frames2Data& frames);
+
+template <>
+void Configuration<Series7>::setMatchCycle(
+    Series7::ConfigurationPackage& out_packets,
+    uint32_t match_cycle);
 
 template <typename ArchType>
 typename Configuration<ArchType>::PacketData
@@ -177,6 +272,10 @@ Configuration<Spartan6>::InitWithPackets(const typename Spartan6::Part& part,
 
 	Configuration<ArchType>::FrameMap frames;
 	for (auto packet : packets) {
+		const bool is_mfwr_read = IsMfwrRead<ArchType>(packet);
+		if (is_mfwr_read) {
+			return UnsupportedMfwrError("MFWR is read");
+		}
 		if (packet.opcode() !=
 		    ConfigurationPacket<
 		        typename ArchType::ConfRegType>::Opcode::Write) {
@@ -276,6 +375,9 @@ Configuration<Spartan6>::InitWithPackets(const typename Spartan6::Part& part,
 				}
 				break;
 			}
+			case ArchType::ConfRegType::MFWR:
+				return UnsupportedMfwrError(
+				    "MFWR is only supported for Series7");
 			default:
 				break;
 		}
@@ -299,6 +401,42 @@ Configuration<ArchType>::InitWithPackets(const typename ArchType::Part& part,
 	bool start_new_write = false;
 	typename ArchType::FrameAddress current_frame_address = 0;
 
+	// A compressed bitstream (Vivado's BITSTREAM.GENERAL.COMPRESS) sends
+	// equal frames once and copies them with MFWR. UG470 does not say how.
+	// In what Vivado writes, the last frame of each FDRI write is special:
+	//  - If the command MFW comes next, 8 words to MFWR write that frame at
+	//    its own address. Then each write of FAR and 4 words to MFWR copy
+	//    it to one more address.
+	//  - If not, it is padding and must not be written: the frame at that
+	//    address is a copy that was written before.
+	// Anything else is an error.
+	constexpr uint32_t kMfwCommand = 0x2;
+	bool is_compressed = false;
+	for (const auto& packet : packets) {
+		const bool is_mfwr_read = IsMfwrRead<ArchType>(packet);
+		if (is_mfwr_read) {
+			return UnsupportedMfwrError("MFWR is read");
+		}
+		is_compressed |=
+		    packet.opcode() ==
+		        ConfigurationPacket<
+		            typename ArchType::ConfRegType>::Opcode::Write &&
+		    packet.address() == ArchType::ConfRegType::MFWR;
+	}
+	const bool is_series7 = std::is_same<ArchType, Series7>::value;
+	if (is_compressed && !is_series7) {
+		return UnsupportedMfwrError(
+		    "MFWR is only supported for Series7");
+	}
+	absl::Span<const uint32_t> buffered_frame;
+	// Where the next write to MFWR puts the buffered frame, and its size.
+	absl::optional<typename ArchType::FrameAddress> mfwr_address;
+	size_t mfwr_words = 0;
+	auto is_zero = [](const absl::Span<const uint32_t>& words) {
+		return std::all_of(words.begin(), words.end(),
+		                   [](uint32_t word) { return word == 0; });
+	};
+
 	Configuration<ArchType>::FrameMap frames;
 	for (auto packet : packets) {
 		if (packet.opcode() !=
@@ -319,9 +457,16 @@ Configuration<ArchType>::InitWithPackets(const typename ArchType::Part& part,
 				ctl1_register =
 				    packet.data()[0] & mask_register;
 				break;
-			case ArchType::ConfRegType::CMD:
+			case ArchType::ConfRegType::CMD: {
 				if (packet.data().size() < 1)
 					continue;
+				const bool is_copy_missing =
+				    command_register == kMfwCommand &&
+				    mfwr_address;
+				if (is_copy_missing) {
+					return UnsupportedMfwrError(
+					    "no MFWR write for a frame");
+				}
 				command_register = packet.data()[0];
 				// Writes to CMD trigger an immediate action. In
 				// the case of WCFG, that is just setting a flag
@@ -330,6 +475,7 @@ Configuration<ArchType>::InitWithPackets(const typename ArchType::Part& part,
 					start_new_write = true;
 				}
 				break;
+			}
 			case ArchType::ConfRegType::IDCODE:
 				// This really should be a one-word write.
 				if (packet.data().size() < 1)
@@ -342,7 +488,7 @@ Configuration<ArchType>::InitWithPackets(const typename ArchType::Part& part,
 					    packet.data()[0], part.idcode());
 				}
 				break;
-			case ArchType::ConfRegType::FAR:
+			case ArchType::ConfRegType::FAR: {
 				// This really should be a one-word write.
 				if (packet.data().size() < 1)
 					continue;
@@ -365,8 +511,32 @@ Configuration<ArchType>::InitWithPackets(const typename ArchType::Part& part,
 				    command_register == 0x1) {
 					start_new_write = true;
 				}
+				const bool is_copy =
+				    is_compressed &&
+				    command_register == kMfwCommand;
+				if (is_copy) {
+					if (mfwr_address) {
+						return UnsupportedMfwrError(
+						    "no MFWR write for a "
+						    "frame");
+					}
+					mfwr_address = frame_address_register;
+					mfwr_words = 4;
+				}
 				break;
+			}
 			case ArchType::ConfRegType::FDRI: {
+				const bool is_frame_lost =
+				    mfwr_address && (!start_new_write ||
+				                     !is_zero(buffered_frame));
+				const bool is_wcfg_missing =
+				    is_compressed && command_register != 0x1;
+				if (is_frame_lost || is_wcfg_missing) {
+					return UnsupportedMfwrError(
+					    "unexpected FDRI write");
+				}
+				buffered_frame = {};
+				mfwr_address.reset();
 				if (start_new_write) {
 					current_frame_address =
 					    frame_address_register;
@@ -379,6 +549,19 @@ Configuration<ArchType>::InitWithPackets(const typename ArchType::Part& part,
 				// do auto-incrementing block writes.
 				for (size_t ii = 0; ii < packet.data().size();
 				     ii += ArchType::words_per_frame) {
+					const bool is_buffered =
+					    is_compressed &&
+					    ii + ArchType::words_per_frame >=
+					        packet.data().size();
+					if (is_buffered) {
+						buffered_frame =
+						    packet.data().subspan(ii);
+						mfwr_address =
+						    current_frame_address;
+						mfwr_words = 8;
+						break;
+					}
+
 					frames[current_frame_address] =
 					    packet.data().subspan(
 					        ii, ArchType::words_per_frame);
@@ -408,9 +591,32 @@ Configuration<ArchType>::InitWithPackets(const typename ArchType::Part& part,
 				}
 				break;
 			}
+			case ArchType::ConfRegType::MFWR: {
+				const bool is_known =
+				    command_register == kMfwCommand &&
+				    mfwr_address &&
+				    buffered_frame.size() ==
+				        ArchType::words_per_frame &&
+				    packet.data().size() == mfwr_words &&
+				    is_zero(packet.data());
+				if (!is_known) {
+					return UnsupportedMfwrError(
+					    "unexpected MFWR write");
+				}
+				frames[*mfwr_address] = buffered_frame;
+				mfwr_address.reset();
+				break;
+			}
 			default:
 				break;
 		}
+	}
+
+	const bool is_last_frame_lost =
+	    mfwr_address &&
+	    (command_register == kMfwCommand || !is_zero(buffered_frame));
+	if (is_last_frame_lost) {
+		return UnsupportedMfwrError("the last frame is not written");
 	}
 
 	return Configuration(part, frames);

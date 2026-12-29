@@ -100,9 +100,11 @@ struct BitReader {
 		    *part, *reader);
 		if (!config.ok()) {
 			std::cerr << config.status().message() << std::endl;
-			std::cerr
-			    << "Bitstream does not appear to be for this part"
-			    << std::endl;
+			if (absl::IsInvalidArgument(config.status())) {
+				std::cerr << "Bitstream does not appear to be "
+				             "for this part"
+				          << std::endl;
+			}
 			return 1;
 		}
 

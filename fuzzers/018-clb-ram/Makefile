@@ -5,7 +5,9 @@
 # https://opensource.org/licenses/ISC
 #
 # SPDX-License-Identifier: ISC
-N := 6
+# Each specimen is a new random design. From five on the rows stop
+# changing (#113).
+N := 5
 SLICEL ?= N
 include ../clb.mk
 

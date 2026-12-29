@@ -5,7 +5,9 @@
 # https://opensource.org/licenses/ISC
 #
 # SPDX-License-Identifier: ISC
-N := 1
+# Each specimen is a new random design. From two on the rows stop
+# changing (#113).
+N := 2
 CLB_DBFIXUP=Y
 include ../clb.mk
 

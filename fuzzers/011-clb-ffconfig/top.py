@@ -9,7 +9,7 @@
 #
 # SPDX-License-Identifier: ISC
 import os, random
-random.seed(0)
+random.seed(int(os.getenv("SEED"), 16))
 from prjxray import util
 from prjxray import verilog
 

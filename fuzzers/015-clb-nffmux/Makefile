@@ -5,8 +5,9 @@
 # https://opensource.org/licenses/ISC
 #
 # SPDX-License-Identifier: ISC
-# Specimen count
-N := 5
+# Specimen count. Each specimen is a new random design: from three on
+# the rows stop changing (#113).
+N := 3
 
 # A grep regex for SLICEM features to be skipped for SLICELs
 SLICEM_FEATURES ?= "DFFMUX.MC31"

@@ -9,12 +9,12 @@
 #
 # SPDX-License-Identifier: ISC
 import pyjson5
-import simplejson
+import json
 import sys
 
 
 def main():
-    simplejson.dump(pyjson5.load(sys.stdin), sys.stdout, indent=2)
+    json.dump(pyjson5.load(sys.stdin), sys.stdout, indent=2, allow_nan=False)
 
 
 if __name__ == "__main__":

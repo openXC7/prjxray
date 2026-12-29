@@ -5,6 +5,9 @@
 # https://opensource.org/licenses/ISC
 #
 # SPDX-License-Identifier: ISC
-N := 1
+# Specimen count. Each specimen is a new random design (#113). On
+# Vivado 2025.2 one specimen solves every row; on 2026.1 the CARRY4 rows
+# need five.
+N := 5
 include ../clb.mk
 

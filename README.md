@@ -243,13 +243,12 @@ Third party contains code not developed as part of Project X-Ray.
 Running the all fuzzers in order will produce a database which documents the
 bitstream format in the [database](database) directory.
 
-As running all these fuzzers can take significant time,
-[Tim 'mithro' Ansell <me@mith.ro>](https://github.com/mithro) has graciously
-agreed to maintain a copy of the database in the
-[prjxray-db](https://github.com/f4pga/prjxray-db) repository.
-
-Please direct enquires to [Tim](mailto:me@mith.ro) if there are any issues with
-it.
+As running all these fuzzers can take significant time, a copy of the
+database is kept in the
+[openXC7/prjxray-db](https://github.com/openXC7/prjxray-db) repository;
+`./download-latest-db.sh` clones it into [database](database). The original
+database, which openXC7/prjxray-db started from, is
+[f4pga/prjxray-db](https://github.com/f4pga/prjxray-db).
 
 # Current Focus
 
@@ -301,8 +300,9 @@ The work spans four sibling branches on the openXC7 GitHub:
     SGMIICLK crystal — BRAM-resident firmware prints
     `PicoSoC alive on VC707 @ 125 MHz`, LEDs walk a pattern.
 - **All four reference designs at 0/0 bit-difference** vs Vivado, with **zero
-  `.frm` patches** — the bank-glue rules are now codified as DB entries plus
-  auto-inject in `prjxray/fasm2frames.py`.
+  `.frm` patches** — the bank-glue rules were codified as DB entries plus
+  auto-inject in `prjxray/fasm2frames.py`. The auto-inject has since been
+  removed (see "Bank glue" below).
 - **Cross-family segbits/ppips transplant** from the openXC7
   [`prjxray-db`](https://github.com/openXC7/prjxray-db) Kintex-7 tree into
   `database/virtex7/`: ~39 381 segbits + ~12 273 ppips entries, plus targeted
@@ -313,7 +313,7 @@ The work spans four sibling branches on the openXC7 GitHub:
   - `LIOB18.IOB_Y0.IBUF_HP_BANK_GLUE` (1 bit)
   - `LIOB18.IOB_Y0.OBUF_HP_BANK_GLUE` (3 bits)
   - `LIOB18.IOB_Y1.OBUF_HP_BANK_GLUE` (3 bits)
-  - `RIOB18.IOB_Y0.IBUFDS_BANK_GLUE` (7 bits, LVDS pair root)
+  - `RIOB18.IOB_Y0.IBUFDS_BANK_GLUE` (7 bits, the `DIFF_TERM` of an LVDS pair)
   - `INT_L.IOB_COL_OBUF_CASCADE_Y1` (3 bits, Y1 OBUF column carry)
   - `INT_L.IOB_COL_BANK_ACTIVE` (3 bits, bank-active marker)
   - `INT_L.GFAN_TIE_ROOT_GLUE` (1 bit, OBUF T-tie GND routing)
@@ -321,12 +321,14 @@ The work spans four sibling branches on the openXC7 GitHub:
   - Plus 14 silicon-default bits added as IOB18 `default` entries (`PUDC_B`
     cascade, DCI cascade, slew/drive defaults Vivado emits unconditionally).
 - **`prjxray/fasm2frames.py` bank-glue auto-inject** — direction-aware
-  walk over the FASM stream classifies each LIOB18 site as input / output /
-  diff-input from feature names (`IN_ONLY`, `.IN`, `IBUFDISABLE` → in;
-  `.DRIVE.` → out; `IN_DIFF` → diff_in) and injects the matching glue
-  features before frame assembly. `PUDC_B` template emission rewritten for
-  HP-bank IOSTANDARDs (10 features cover Y0 + Y1 default state). The
+  walk over the FASM stream classifies each LIOB18 site as input / output
+  from feature names (`IN_ONLY`, `.IN`, `IBUFDISABLE` → in; `.DRIVE.` → out)
+  and injects the matching glue features before frame assembly. A
+  differential input (`IN_DIFF`) gets none. `PUDC_B` template emission
+  rewritten for HP-bank IOSTANDARDs (10 features cover Y0 + Y1 default state). The
   `pudc_b_tile_site` is resolved unconditionally so the HP-bank walk skips it.
+  **Removed since**, except for the `PUDC_B` template: `fasm2frames.py` adds no
+  glue features (see "Bank glue" below).
 - **11 fuzzers patched** for HP-bank / virtex7-grid awareness:
   - `037-iob18-pips` — left-side mirror sites (LIOI / LIOI_TBYTESRC /
     LIOI_TBYTETERM), `top.py` NOT_INCLUDED_TILES for `*_SING`, generate-side
@@ -398,24 +400,30 @@ nextpnr-xilinx assumptions that broke at scale.
     and **always** appears in the bitstream with 10 silicon-default features,
     even when the user never references it. We now emit those features
     unconditionally from `fasm2frames.py`.
-  - **IBUFDS pair root.** A differential IBUFDS uses the Master IOB
-    (`Y0`) as the live pin and emits 7 silicon-enable bits there
-    (`RIOB18.IOB_Y0.IBUFDS_BANK_GLUE`). The Slave (`Y1`) stays in default
-    state. Without these the LVDS receiver does not enable.
+  - **Not one of them: `RIOB18.IOB_Y0.IBUFDS_BANK_GLUE`.** Its 7 bits are
+    `DIFF_TERM`, the 100 Ω termination of an LVDS pair, and not an enable of
+    the receiver: Vivado sets them only when the design asks for `DIFF_TERM`,
+    and `fasm2frames.py` does not add them.
   - Heuristic gotcha: our first cut classified OBUFs by `.SLEW.`; that gave
     false positives because Vivado emits `SLEW.SLOW` on default-state IBUFs
     too. The reliable OBUF marker is `.DRIVE.`.
+  - **What they turned out to be.** Each is a bit of something else:
+    `IBUF_HP_BANK_GLUE` is `ILOGIC_Y0.ZINV_D`; `OBUF_HP_BANK_GLUE` is `OQUSED`,
+    `OMUX.D1` and `OSERDES.DATA_RATE_TQ.BUF` of the OLOGIC beside the pad; the
+    `INT_L_X32Y49` ones set up pad AR35. nextpnr writes the OLOGIC and ILOGIC
+    features of every pad that uses them, so `fasm2frames.py` no longer adds
+    any of them.
 - **`HCLK_L.HCLK_LEAF_BUFRCLK3_ACTIVE`** — a one-bit "this BUFR leaf is
   live" marker that Vivado sets when a BUFR is the source for a clock
-  region. Required for the `counter_bufr` 200 MHz LVDS clocking path; we
-  inject it whenever the FASM stream mentions any BUFR feature.
+  region. `fasm2frames.py` used to add it to a design with a BUFR, but no
+  database has the feature, and it no longer does.
 - **`INT_L.GFAN_TIE_ROOT_GLUE`** — OBUF `T` (tristate) input must be tied
   to GND for non-tristate use. Vivado routes that GND from the **next
   INT_L row up** via the `GFAN0.GND_WIRE` pseudo-pip; the routing-graph
-  signature requires one extra bit at `26_018` in `INT_L_X62Y(N+10)`. We
-  detect any `INT_L_X62Y*.GFAN0.GND_WIRE` in the FASM and inject the
-  root-row glue automatically. This is the last residual that brought all
-  four reference designs to 0/0 vs Vivado on raw open flow.
+  signature requires one extra bit at `26_018` in `INT_L_X62Y(N+10)`.
+  `fasm2frames.py` used to add it for any `INT_L_X62Y*.GFAN0.GND_WIRE` in the
+  FASM, and no longer does: in `INT_L_X62Y83` that bit is
+  `CFG_CENTER_MID.BSCAN.JTAG_CHAIN_1`.
 - **`fasm2bels` chokes on `NOCLKINV`** — the `xc7vx485t` connection
   database builds (14 min, 4.2 GB, 56.8 M wires), but `clb_models.py` does
   not yet handle the `NOCLKINV` packer feature that nextpnr-xilinx emits

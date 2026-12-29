@@ -7,8 +7,10 @@
  *
  * SPDX-License-Identifier: ISC
  */
+#include <algorithm>
 #include <fstream>
 #include <iostream>
+#include <stdexcept>
 
 #include <absl/strings/str_cat.h>
 #include <absl/strings/str_split.h>
@@ -298,6 +300,65 @@ void Configuration<Spartan6>::createConfigurationPackage(
 }
 
 template <>
+bool Configuration<Series7>::usesDci(
+    const Frames<Series7>::Frames2Data& frames) {
+	// CFG_CENTER_MID.DCI_IN_USE: Vivado sets these bits when any I/O bank
+	// uses DCI. The column of CFG_CENTER_MID depends on the device, but it
+	// is always in bottom row 0 and has 30 frames. The few other columns
+	// of that size have no known bits at these positions.
+	constexpr uint32_t kFirstMinor = 26;
+	constexpr size_t kWord = 67;
+	constexpr uint32_t kBits = 0x7 << 23;
+	for (auto& frame : frames) {
+		const xc7series::FrameAddress& address = frame.first;
+		const bool is_first_minor =
+		    address.block_type() == xc7series::BlockType::CLB_IO_CLK &&
+		    address.is_bottom_half_rows() && address.row() == 0 &&
+		    address.minor() == kFirstMinor;
+		if (!is_first_minor) {
+			continue;
+		}
+		const bool has_30_frames =
+		    frames.count(address + 29 - kFirstMinor) &&
+		    !frames.count(address + 30 - kFirstMinor);
+		if (!has_30_frames) {
+			continue;
+		}
+		const bool dci_in_use =
+		    (frame.second.at(kWord) & kBits) == kBits &&
+		    (frames.at(address + 1).at(kWord) & kBits) == kBits;
+		if (dci_in_use) {
+			return true;
+		}
+	}
+	return false;
+}
+
+template <>
+void Configuration<Series7>::setMatchCycle(
+    Series7::ConfigurationPackage& out_packets,
+    uint32_t match_cycle) {
+	using ConfigurationRegister = Series7::ConfRegType;
+	for (auto& packet : out_packets) {
+		const bool is_cor0_write =
+		    packet->opcode() ==
+		        ConfigurationPacket<
+		            ConfigurationRegister>::Opcode::Write &&
+		    packet->address() == ConfigurationRegister::COR0 &&
+		    packet->data().size() == 1;
+		if (is_cor0_write) {
+			const uint32_t cor0 = bit_field_set<uint32_t>(
+			    packet->data()[0], 11, 9, match_cycle);
+			packet.reset(new ConfigurationPacketWithPayload<
+			             1, ConfigurationRegister>(
+			    ConfigurationPacket<
+			        ConfigurationRegister>::Opcode::Write,
+			    ConfigurationRegister::COR0, {cor0}));
+		}
+	}
+}
+
+template <>
 void Configuration<Series7>::createConfigurationPackage(
     Series7::ConfigurationPackage& out_packets,
     const PacketData& packet_data,
@@ -467,6 +528,309 @@ void Configuration<Series7>::createConfigurationPackage(
 		out_packets.emplace_back(
 		    new NopPacket<ConfigurationRegister>());
 	}
+}
+
+template <>
+void Configuration<Series7>::addSpiReadOptions(
+    Series7::ConfigurationPackage& out_packets,
+    int bus_width,
+    bool address_32bit) {
+	using ConfigurationRegister = Series7::ConfRegType;
+	// BSPI: bits [9:8] are the bus width, the low byte is the read
+	// opcode the device sends to the flash. These are the values Vivado
+	// writes: fast read 0x0B, dual output 0x3B and quad output 0x6B, and
+	// their 4-byte-address forms 0x0C, 0x3C and 0x6C.
+	uint32_t width_field;
+	uint32_t opcode;
+	switch (bus_width) {
+		case 1:
+			width_field = 0;
+			opcode = 0x0B;
+			break;
+		case 2:
+			width_field = 1;
+			opcode = 0x3B;
+			break;
+		case 4:
+			width_field = 2;
+			opcode = 0x6B;
+			break;
+		default:
+			throw std::invalid_argument(
+			    "SPI bus width must be 1, 2 or 4");
+	}
+	if (address_32bit) {
+		opcode += 1;
+	}
+	const uint32_t bspi = (width_field << 8) | opcode;
+
+	// Vivado writes these right after the first NOP that follows the
+	// sync word, which is the first packet createConfigurationPackage
+	// adds.
+	Series7::ConfigurationPackage spi_packets;
+	spi_packets.emplace_back(
+	    new ConfigurationPacketWithPayload<1, ConfigurationRegister>(
+	        ConfigurationPacket<ConfigurationRegister>::Opcode::Write,
+	        ConfigurationRegister::BSPI, {bspi}));
+	spi_packets.emplace_back(
+	    new ConfigurationPacketWithPayload<1, ConfigurationRegister>(
+	        ConfigurationPacket<ConfigurationRegister>::Opcode::Write,
+	        ConfigurationRegister::CMD,
+	        {static_cast<uint32_t>(xc7series::Command::BSPI_READ)}));
+	spi_packets.emplace_back(new NopPacket<ConfigurationRegister>());
+	auto position =
+	    out_packets.empty() ? out_packets.end() : out_packets.begin() + 1;
+	out_packets.insert(position, spi_packets.begin(), spi_packets.end());
+}
+
+template <>
+void Configuration<Series7>::setConfigRate(
+    Series7::ConfigurationPackage& out_packets,
+    int mhz) {
+	using ConfigurationRegister = Series7::ConfRegType;
+	// COR0[22:17] (OSCFSEL) for each BITSTREAM.CONFIG.CONFIGRATE value,
+	// as Vivado 2025.2 writes it. The codes are not monotonic in the
+	// rate, so they are listed rather than computed.
+	static const std::map<int, uint32_t> kOscfsel{
+	    {3, 0x00},  {6, 0x10},  {9, 0x01},  {12, 0x20},
+	    {16, 0x11}, {22, 0x04}, {26, 0x12}, {33, 0x21},
+	    {40, 0x0B}, {50, 0x15}, {66, 0x18},
+	};
+	auto oscfsel = kOscfsel.find(mhz);
+	if (oscfsel == kOscfsel.end()) {
+		throw std::invalid_argument(
+		    "configuration rate must be one of 3, 6, 9, 12, 16, 22, "
+		    "26, 33, 40, 50 or 66 MHz");
+	}
+	for (auto& packet : out_packets) {
+		if (packet->opcode() ==
+		        ConfigurationPacket<
+		            ConfigurationRegister>::Opcode::Write &&
+		    packet->address() == ConfigurationRegister::COR0 &&
+		    packet->data().size() == 1) {
+			const uint32_t cor0 = bit_field_set<uint32_t>(
+			    packet->data()[0], 22, 17, oscfsel->second);
+			packet.reset(new ConfigurationPacketWithPayload<
+			             1, ConfigurationRegister>(
+			    ConfigurationPacket<
+			        ConfigurationRegister>::Opcode::Write,
+			    ConfigurationRegister::COR0, {cor0}));
+			return;
+		}
+	}
+	throw std::invalid_argument("configuration package has no COR0 write");
+}
+
+template <>
+void Configuration<Series7>::compressFrames(
+    Series7::ConfigurationPackage& out_packets,
+    const Frames<Series7>::Frames2Data& frames,
+    PacketData& packet_data) {
+	using ArchType = Series7;
+	using ConfigurationRegister = ArchType::ConfRegType;
+	using Packet = ConfigurationPacket<ConfigurationRegister>;
+	using FrameAddress = ArchType::FrameAddress;
+
+	// Vivado sets bit 12 of CTL1, which UG470 does not document, before
+	// the frames of a compressed bitstream, and clears it after LFRM.
+	constexpr uint32_t kCtl1Compressed = 1 << 12;
+
+	// A second call would leave packets of the first one behind. Not every
+	// compressed package has MFWR writes, but they all set this bit.
+	const bool is_compressed = std::any_of(
+	    out_packets.begin(), out_packets.end(),
+	    [](const std::shared_ptr<Packet>& packet) {
+		    return packet->opcode() == Packet::Opcode::Write &&
+		           packet->address() == ConfigurationRegister::CTL1 &&
+		           packet->data().size() == 1 &&
+		           (packet->data()[0] & kCtl1Compressed) != 0;
+	    });
+	if (is_compressed) {
+		throw std::invalid_argument(
+		    "configuration package is already compressed");
+	}
+
+	// Frames with the same data in the same row (block type, half and
+	// row), in address order.
+	auto row_of = [](const FrameAddress& address) {
+		return static_cast<uint32_t>(address) >> 17;
+	};
+	std::map<std::pair<uint32_t, absl::Span<const uint32_t>>,
+	         std::vector<FrameAddress>>
+	    same_data;
+	for (auto& frame : frames) {
+		same_data[{row_of(frame.first), frame.second}].push_back(
+		    frame.first);
+	}
+
+	// Frames at consecutive addresses go in one FDRI write, with the same
+	// two frames of padding between rows and after the last frame as in
+	// createType2ConfigurationPacketData. A frame with copies ends the
+	// write and stays in the frame buffer for MFWR. If the write ends
+	// because the next frame is a copy, a frame of padding pushes its last
+	// frame out of the buffer.
+	struct FrameWrite {
+		FrameAddress address;
+		FrameAddress last_address;
+		size_t begin;
+		size_t end;
+		std::vector<FrameAddress> copies;
+	};
+	std::vector<FrameWrite> writes;
+	bool is_open = false;
+	auto add_padding = [&](size_t count) {
+		packet_data.resize(
+		    packet_data.size() + count * ArchType::words_per_frame, 0);
+	};
+	auto close_write = [&]() {
+		writes.back().end = packet_data.size();
+		is_open = false;
+	};
+	packet_data.clear();
+	for (auto& frame : frames) {
+		const std::vector<FrameAddress>& same =
+		    same_data.at({row_of(frame.first), frame.second});
+		const bool is_copy = same.front() != frame.first;
+		if (is_copy) {
+			if (is_open) {
+				add_padding(1);
+				close_write();
+			}
+			continue;
+		}
+		if (!is_open) {
+			writes.push_back({frame.first,
+			                  frame.first,
+			                  packet_data.size(),
+			                  0,
+			                  {}});
+			is_open = true;
+		}
+		const bool is_new_row =
+		    row_of(writes.back().last_address) != row_of(frame.first);
+		if (is_new_row) {
+			add_padding(2);
+		}
+		packet_data.insert(packet_data.end(), frame.second.begin(),
+		                   frame.second.end());
+		writes.back().last_address = frame.first;
+		const bool has_copies = same.size() > 1;
+		if (has_copies) {
+			writes.back().copies.assign(same.begin() + 1,
+			                            same.end());
+			close_write();
+		}
+	}
+	if (is_open) {
+		add_padding(2);
+		close_write();
+	}
+
+	// The packets. The NOPs are the ones Vivado writes.
+	Series7::ConfigurationPackage frame_packets;
+	auto add_write = [&](ConfigurationRegister reg, uint32_t value) {
+		frame_packets.emplace_back(
+		    new ConfigurationPacketWithPayload<1,
+		                                       ConfigurationRegister>(
+		        Packet::Opcode::Write, reg, {value}));
+	};
+	auto add_command = [&](xc7series::Command command) {
+		add_write(ConfigurationRegister::CMD,
+		          static_cast<uint32_t>(command));
+	};
+	auto add_nops = [&](int count) {
+		for (int ii = 0; ii < count; ++ii) {
+			frame_packets.emplace_back(
+			    new NopPacket<ConfigurationRegister>());
+		}
+	};
+	constexpr size_t kMaxType1Words = 0x7FF;
+	for (auto& write : writes) {
+		// createConfigurationPackage already has the address and the
+		// command of the first one.
+		const bool is_first = &write == &writes.front();
+		if (!is_first) {
+			add_command(xc7series::Command::WCFG);
+			add_nops(1);
+			add_write(ConfigurationRegister::FAR, write.address);
+			add_nops(1);
+		}
+		const auto data =
+		    absl::MakeConstSpan(packet_data)
+		        .subspan(write.begin, write.end - write.begin);
+		const bool needs_type2 = data.size() > kMaxType1Words;
+		if (needs_type2) {
+			frame_packets.emplace_back(
+			    new Packet(TYPE1, Packet::Opcode::Write,
+			               ConfigurationRegister::FDRI, {}));
+		}
+		frame_packets.emplace_back(new Packet(
+		    needs_type2 ? TYPE2 : TYPE1, Packet::Opcode::Write,
+		    ConfigurationRegister::FDRI, data));
+		if (write.copies.empty()) {
+			continue;
+		}
+		const int nops_after_mfwr =
+		    write.last_address.block_type() ==
+		            xc7series::BlockType::BLOCK_RAM
+		        ? 8
+		        : 0;
+		add_command(xc7series::Command::MFW);
+		add_nops(12);
+		frame_packets.emplace_back(new ConfigurationPacketWithPayload<
+		                           8, ConfigurationRegister>(
+		    Packet::Opcode::Write, ConfigurationRegister::MFWR, {}));
+		add_nops(nops_after_mfwr);
+		for (auto& address : write.copies) {
+			add_write(ConfigurationRegister::FAR, address);
+			frame_packets.emplace_back(
+			    new ConfigurationPacketWithPayload<
+			        4, ConfigurationRegister>(
+			        Packet::Opcode::Write,
+			        ConfigurationRegister::MFWR, {}));
+			add_nops(nops_after_mfwr);
+		}
+	}
+
+	auto find_write = [&](ConfigurationRegister reg) {
+		auto found = std::find_if(
+		    out_packets.begin(), out_packets.end(),
+		    [&](const std::shared_ptr<Packet>& packet) {
+			    return packet->opcode() == Packet::Opcode::Write &&
+			           packet->address() == reg;
+		    });
+		if (found == out_packets.end()) {
+			throw std::invalid_argument(
+			    "not a package of createConfigurationPackage");
+		}
+		return found;
+	};
+
+	// The empty type 1 and the type 2 write of all the frames.
+	auto fdri = find_write(ConfigurationRegister::FDRI);
+	fdri = out_packets.erase(fdri, fdri + 2);
+	out_packets.insert(fdri, frame_packets.begin(), frame_packets.end());
+
+	// The header already has a MASK and a CTL1 write: replace both.
+	frame_packets.clear();
+	add_write(ConfigurationRegister::MASK, kCtl1Compressed);
+	add_write(ConfigurationRegister::CTL1, kCtl1Compressed);
+	auto ctl1 = find_write(ConfigurationRegister::CTL1);
+	std::copy(frame_packets.begin(), frame_packets.end(), ctl1 - 1);
+
+	frame_packets.clear();
+	add_write(ConfigurationRegister::MASK, kCtl1Compressed);
+	add_write(ConfigurationRegister::CTL1, 0);
+	auto lfrm = std::find_if(
+	    out_packets.begin(), out_packets.end(),
+	    [](const std::shared_ptr<Packet>& packet) {
+		    return packet->address() == ConfigurationRegister::CMD &&
+		           packet->data().size() == 1 &&
+		           packet->data()[0] ==
+		               static_cast<uint32_t>(xc7series::Command::LFRM);
+	    });
+	out_packets.insert(lfrm + 1, frame_packets.begin(),
+	                   frame_packets.end());
 }
 
 template <>

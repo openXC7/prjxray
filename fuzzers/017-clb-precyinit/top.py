@@ -8,9 +8,9 @@
 # https://opensource.org/licenses/ISC
 #
 # SPDX-License-Identifier: ISC
-import random
-random.seed(0)
 import os
+import random
+random.seed(int(os.getenv("SEED"), 16))
 import re
 from prjxray import verilog
 from prjxray import util

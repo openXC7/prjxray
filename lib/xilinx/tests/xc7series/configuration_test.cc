@@ -7,8 +7,11 @@
  *
  * SPDX-License-Identifier: ISC
  */
+#include <algorithm>
 #include <cstdint>
 #include <iostream>
+#include <map>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -157,6 +160,272 @@ TEST(ConfigurationTest, ConstructFromPacketsWithAutoincrement) {
 	          std::vector<uint32_t>(101, 0xBB));
 }
 
+// A write to a register. The packets and the configuration point to its words.
+struct RegisterWrite {
+	Series7::ConfRegType reg;
+	std::vector<uint32_t> words;
+};
+
+template <typename ArchType>
+static absl::StatusOr<Configuration<ArchType>> ReadWrites(
+    const xc7series::Part& part,
+    const std::vector<RegisterWrite>& writes) {
+	std::vector<ConfigurationPacket<Series7::ConfRegType>> packets;
+	for (const auto& write : writes) {
+		packets.emplace_back(
+		    TYPE1,
+		    ConfigurationPacket<Series7::ConfRegType>::Opcode::Write,
+		    write.reg, absl::MakeConstSpan(write.words));
+	}
+	return Configuration<ArchType>::InitWithPackets(part, packets);
+}
+
+// An FDRI write of frames that have the same value in all their words.
+static RegisterWrite FrameData(const std::vector<uint32_t>& values) {
+	std::vector<uint32_t> words;
+	for (uint32_t value : values) {
+		words.insert(words.end(), Series7::words_per_frame, value);
+	}
+	return {Series7::ConfRegType::FDRI, words};
+}
+
+static RegisterWrite Mfwr(size_t words) {
+	return {Series7::ConfRegType::MFWR, std::vector<uint32_t>(words, 0)};
+}
+
+// The writes are in the order of a bitstream that Vivado 2026.1 compresses.
+TEST(ConfigurationTest, ConstructFromPacketsWithCopiedFrames) {
+	using Reg = Series7::ConfRegType;
+	const uint32_t kRow1 = 1 << 17;
+	const uint32_t kBlockRam = 1 << 23;
+	// Two rows and a row of block RAM, with six frames each.
+	const std::map<uint32_t, uint32_t> expected{
+	    {0, 0},
+	    {1, 0xA},
+	    {2, 0xB},
+	    {3, 0xA},
+	    {4, 0},
+	    {5, 0xC},
+	    {kRow1, 0xC},
+	    {kRow1 + 1, 0xD},
+	    {kRow1 + 2, 0xE},
+	    {kRow1 + 3, 1},
+	    {kRow1 + 4, 2},
+	    {kRow1 + 5, 3},
+	    {kBlockRam, 0},
+	    {kBlockRam + 1, 0},
+	    {kBlockRam + 2, 4},
+	    {kBlockRam + 3, 0},
+	    {kBlockRam + 4, 0},
+	    {kBlockRam + 5, 0xA},
+	};
+	std::vector<xc7series::FrameAddress> addresses;
+	for (const auto& frame : expected) {
+		addresses.push_back(frame.first);
+	}
+	const xc7series::Part part(0x1234, addresses);
+
+	const std::vector<RegisterWrite> writes{
+	    {Reg::IDCODE, {0x1234}},
+	    {Reg::FAR, {0}},
+	    {Reg::CMD, {1}},
+	    FrameData({0}),
+	    {Reg::CMD, {2}},
+	    Mfwr(8),
+	    {Reg::FAR, {4}},
+	    Mfwr(4),
+	    {Reg::CMD, {1}},
+	    {Reg::FAR, {1}},
+	    FrameData({0xA}),
+	    {Reg::CMD, {2}},
+	    Mfwr(8),
+	    {Reg::FAR, {3}},
+	    Mfwr(4),
+	    // The padding is at the address of the copy in frame 3.
+	    {Reg::CMD, {1}},
+	    {Reg::FAR, {2}},
+	    FrameData({0xB, 0}),
+	    // Two frames of padding between rows. The last frame, the first of
+	    // the block RAM, has copies.
+	    {Reg::CMD, {1}},
+	    {Reg::FAR, {5}},
+	    {Reg::FDRI, {}},
+	    FrameData({0xC, 0, 0, 0xC, 0xD, 0xE, 1, 2, 3, 0, 0, 0}),
+	    {Reg::CMD, {2}},
+	    Mfwr(8),
+	    {Reg::FAR, {kBlockRam + 1}},
+	    Mfwr(4),
+	    {Reg::FAR, {kBlockRam + 3}},
+	    Mfwr(4),
+	    {Reg::FAR, {kBlockRam + 4}},
+	    Mfwr(4),
+	    {Reg::CMD, {1}},
+	    {Reg::FAR, {kBlockRam + 2}},
+	    FrameData({4, 0}),
+	    // Two frames of padding after the last frame of the part.
+	    {Reg::CMD, {1}},
+	    {Reg::FAR, {kBlockRam + 5}},
+	    FrameData({0xA, 0, 0}),
+	    {Reg::CMD, {3}},
+	};
+	const auto config = ReadWrites<Series7>(part, writes);
+	ASSERT_TRUE(config.ok()) << config.status().message();
+	EXPECT_EQ(config->frames().size(), expected.size());
+	for (const auto& frame : expected) {
+		SCOPED_TRACE(frame.first);
+		ASSERT_EQ(config->frames().count(frame.first), 1u);
+		EXPECT_EQ(config->frames().at(frame.first),
+		          std::vector<uint32_t>(101, frame.second));
+	}
+
+	// There is no example of how the other architectures use MFWR.
+	const auto ultrascale = ReadWrites<UltraScale>(part, writes);
+	ASSERT_FALSE(ultrascale.ok());
+	EXPECT_EQ(ultrascale.status().code(), absl::StatusCode::kUnimplemented);
+}
+
+TEST(ConfigurationTest, UnknownUsesOfMfwrAreReturnedAsErrors) {
+	using Reg = Series7::ConfRegType;
+	const xc7series::Part part(
+	    0x1234, std::vector<xc7series::FrameAddress>{0, 1, 2, 3});
+	const RegisterWrite wcfg{Reg::CMD, {1}};
+	const RegisterWrite mfw{Reg::CMD, {2}};
+	const RegisterWrite lfrm{Reg::CMD, {3}};
+	const RegisterWrite far0{Reg::FAR, {0}};
+	const RegisterWrite far1{Reg::FAR, {1}};
+	const RegisterWrite far2{Reg::FAR, {2}};
+
+	const std::vector<RegisterWrite> known{
+	    far0, wcfg, FrameData({5}),    mfw, Mfwr(8), far2, Mfwr(4),
+	    wcfg, far1, FrameData({6, 0}), lfrm};
+	EXPECT_TRUE(ReadWrites<Series7>(part, known).ok());
+
+	const std::map<std::string, std::vector<RegisterWrite>> unknown{
+	    {"no frame", {far0, mfw, Mfwr(8)}},
+	    {"no frame, with an address", {mfw, far0, Mfwr(4)}},
+	    {"no MFW command",
+	     {far0, wcfg, FrameData({5}), Mfwr(8), far2, Mfwr(4)}},
+	    {"another size", {far0, wcfg, FrameData({5}), mfw, Mfwr(2)}},
+	    {"another size for a copy",
+	     {far0, wcfg, FrameData({5}), mfw, Mfwr(8), far2, Mfwr(8)}},
+	    {"data in MFWR",
+	     {far0,
+	      wcfg,
+	      FrameData({5}),
+	      mfw,
+	      {Reg::MFWR, std::vector<uint32_t>(8, 1)}}},
+	    {"no address for a copy",
+	     {far0, wcfg, FrameData({5}), mfw, Mfwr(8), Mfwr(4)}},
+	    {"the frame is not written at its own address",
+	     {far0, wcfg, FrameData({5}), mfw, far2, Mfwr(4)}},
+	    {"an address without a copy",
+	     {far0, wcfg, FrameData({5}), mfw, Mfwr(8), far1, far2, Mfwr(4)}},
+	    {"the last address without a copy",
+	     {far0, wcfg, FrameData({5}), mfw, Mfwr(8), far2, lfrm}},
+	    {"the end without a copy",
+	     {far0, wcfg, FrameData({0}), mfw, Mfwr(8), far2}},
+	    {"FDRI after MFW",
+	     {far0, wcfg, FrameData({5}), mfw, Mfwr(8), FrameData({6, 0})}},
+	    {"FDRI without the WCFG command",
+	     {far0, wcfg, FrameData({5}), mfw, Mfwr(8), lfrm, far1,
+	      FrameData({6, 0})}},
+	    {"an FDRI write without padding",
+	     {far0, wcfg, FrameData({5}), mfw, Mfwr(8), wcfg, far1,
+	      FrameData({6, 7}), wcfg, far0, FrameData({5, 0})}},
+	    {"an FDRI write that goes on",
+	     {far0, wcfg, FrameData({5}), mfw, Mfwr(8), wcfg, far1,
+	      FrameData({6, 0}), FrameData({7, 0})}},
+	    {"the last FDRI write without padding",
+	     {far0, wcfg, FrameData({5}), mfw, Mfwr(8), wcfg, far1,
+	      FrameData({6, 7}), lfrm}},
+	};
+	for (const auto& use : unknown) {
+		SCOPED_TRACE(use.first);
+		const auto config = ReadWrites<Series7>(part, use.second);
+		EXPECT_EQ(config.status().code(),
+		          absl::StatusCode::kUnimplemented);
+	}
+}
+
+TEST(ConfigurationTest, IncompleteFramesForMfwrAreReturnedAsErrors) {
+	using Reg = Series7::ConfRegType;
+	const xc7series::Part part(
+	    0x1234, std::vector<xc7series::FrameAddress>{0, 1, 2, 3});
+	const RegisterWrite wcfg{Reg::CMD, {1}};
+	const RegisterWrite mfw{Reg::CMD, {2}};
+	const RegisterWrite far0{Reg::FAR, {0}};
+	// An FDRI write that ends in the middle of a frame.
+	auto partial = [](size_t words) {
+		return RegisterWrite{Reg::FDRI,
+		                     std::vector<uint32_t>(words, 5)};
+	};
+
+	const std::map<std::string, std::vector<RegisterWrite>> incomplete{
+	    {"part of a frame", {far0, wcfg, partial(50), mfw, Mfwr(8)}},
+	    {"a frame and part of one",
+	     {far0, wcfg, partial(101 + 50), mfw, Mfwr(8)}},
+	};
+	for (const auto& use : incomplete) {
+		SCOPED_TRACE(use.first);
+		const auto config = ReadWrites<Series7>(part, use.second);
+		EXPECT_EQ(config.status().code(),
+		          absl::StatusCode::kUnimplemented);
+	}
+}
+
+TEST(ConfigurationTest, ReadsOfMfwrAreReturnedAsErrors) {
+	using Reg = Series7::ConfRegType;
+	using Packet = ConfigurationPacket<Reg>;
+	const xc7series::Part part(
+	    0x1234, std::vector<xc7series::FrameAddress>{0, 1, 2, 3});
+	// A compressed bitstream that the reader knows.
+	const std::vector<RegisterWrite> writes{
+	    {Reg::FAR, {0}}, {Reg::CMD, {1}}, FrameData({5}), {Reg::CMD, {2}},
+	    Mfwr(8),         {Reg::FAR, {2}}, Mfwr(4)};
+	std::vector<Packet> known;
+	for (const auto& write : writes) {
+		known.emplace_back(TYPE1, Packet::Opcode::Write, write.reg,
+		                   absl::MakeConstSpan(write.words));
+	}
+	auto code = [&part](auto& packets) {
+		return Configuration<Series7>::InitWithPackets(part, packets)
+		    .status()
+		    .code();
+	};
+	ASSERT_EQ(code(known), absl::StatusCode::kOk);
+
+	// A NOP does nothing. A read, or the reserved opcode, is an error
+	// anywhere in the bitstream and in every architecture.
+	const Packet::Opcode kReserved = static_cast<Packet::Opcode>(3);
+	for (const auto opcode :
+	     {Packet::Opcode::NOP, Packet::Opcode::Read, kReserved}) {
+		SCOPED_TRACE(opcode);
+		const auto expected = opcode == Packet::Opcode::NOP
+		                          ? absl::StatusCode::kOk
+		                          : absl::StatusCode::kUnimplemented;
+		const Packet access(TYPE1, opcode, Reg::MFWR, {});
+		// Before the first MFWR write, between the two, and at the end.
+		for (size_t at : {0, 5, 7}) {
+			SCOPED_TRACE(at);
+			auto packets = known;
+			packets.insert(packets.begin() + at, access);
+			EXPECT_EQ(code(packets), expected);
+		}
+		std::vector<Packet> alone{access};
+		EXPECT_EQ(code(alone), expected);
+		EXPECT_EQ(
+		    Configuration<UltraScale>::InitWithPackets(part, alone)
+		        .status()
+		        .code(),
+		    expected);
+		EXPECT_EQ(
+		    Configuration<UltraScalePlus>::InitWithPackets(part, alone)
+		        .status()
+		        .code(),
+		    expected);
+	}
+}
+
 TEST(ConfigurationTest,
      DebugAndPerFrameCrcBitstreamsProduceEqualConfigurations) {
 	auto part = xc7series::Part::FromFile("configuration_test.yaml");
@@ -269,6 +538,70 @@ TEST(ConfigurationTest, DebugAndNormalBitstreamsProduceEqualConfigurations) {
 	}
 }
 
+// Returns the frames of one column, all zero except the bits of
+// CFG_CENTER_MID.DCI_IN_USE.
+static Frames<Series7>::Frames2Data DciColumn(bool is_bottom_half_rows,
+                                              uint8_t row,
+                                              uint8_t frame_count) {
+	Frames<Series7>::Frames2Data frames;
+	for (uint8_t minor = 0; minor < frame_count; ++minor) {
+		std::vector<uint32_t> words(101, 0);
+		if (minor == 26 || minor == 27) {
+			words[67] = 0x03800000;
+		}
+		frames[xc7series::FrameAddress(xc7series::BlockType::CLB_IO_CLK,
+		                               is_bottom_half_rows, row, 24,
+		                               minor)] = words;
+	}
+	return frames;
+}
+
+TEST(ConfigurationTest, UsesDciNeedsAllTheBits) {
+	EXPECT_TRUE(Configuration<Series7>::usesDci(DciColumn(true, 0, 30)));
+	EXPECT_FALSE(Configuration<Series7>::usesDci({}));
+	for (uint8_t minor = 26; minor <= 27; ++minor) {
+		for (int bit = 23; bit <= 25; ++bit) {
+			auto frames = DciColumn(true, 0, 30);
+			frames.at(xc7series::FrameAddress(
+			    xc7series::BlockType::CLB_IO_CLK, true, 0, 24,
+			    minor))[67] &= ~(1u << bit);
+			EXPECT_FALSE(Configuration<Series7>::usesDci(frames))
+			    << "minor " << int(minor) << " bit " << bit;
+		}
+	}
+}
+
+TEST(ConfigurationTest, UsesDciOnlyLooksInTheConfigurationColumn) {
+	// BRAM and DSP columns have 28 frames, and CLB columns 36.
+	EXPECT_FALSE(Configuration<Series7>::usesDci(DciColumn(true, 0, 28)));
+	EXPECT_FALSE(Configuration<Series7>::usesDci(DciColumn(true, 0, 36)));
+	// Another row, and the other half.
+	EXPECT_FALSE(Configuration<Series7>::usesDci(DciColumn(true, 1, 30)));
+	EXPECT_FALSE(Configuration<Series7>::usesDci(DciColumn(false, 0, 30)));
+}
+
+TEST(ConfigurationTest, SetMatchCycleWritesTheCor0ValuesOfVivado) {
+	// BITSTREAM.STARTUP.MATCH_CYCLE 0 to 6, and NoWait.
+	const std::vector<uint32_t> vivado_cor0{
+	    0x020031e5, 0x020033e5, 0x020035e5, 0x020037e5,
+	    0x020039e5, 0x02003be5, 0x02003de5, 0x02003fe5};
+	auto part = absl::optional<xc7series::Part>(
+	    xc7series::Part(0x1234, std::vector<xc7series::FrameAddress>{0}));
+	for (uint32_t cycle = 0; cycle < vivado_cor0.size(); ++cycle) {
+		Series7::ConfigurationPackage package;
+		Configuration<Series7>::createConfigurationPackage(
+		    package, Configuration<Series7>::PacketData(), part);
+		Configuration<Series7>::setMatchCycle(package, cycle);
+		std::vector<uint32_t> cor0;
+		for (auto& packet : package) {
+			if (packet->address() == Series7::ConfRegType::COR0) {
+				cor0.push_back(packet->data()[0]);
+			}
+		}
+		EXPECT_EQ(cor0, std::vector<uint32_t>{vivado_cor0[cycle]});
+	}
+}
+
 TEST(ConfigurationTest, CheckForPaddingFrames) {
 	std::vector<xc7series::FrameAddress> test_part_addresses = {
 	    xc7series::FrameAddress(xc7series::BlockType::CLB_IO_CLK, false, 0,
@@ -344,5 +677,376 @@ TEST(ConfigurationTest, CheckForPaddingFrames) {
 	ASSERT_EQ(test_config->frames().size(), 5);
 	for (auto& frame : test_config->frames()) {
 		EXPECT_EQ(frame.second, frames.getFrames().at(frame.first));
+	}
+}
+
+TEST(ConfigurationTest, SpiReadOptionsMatchVivado) {
+	auto test_part = absl::optional<xc7series::Part>(xc7series::Part(
+	    0x1234,
+	    std::vector<xc7series::FrameAddress>{xc7series::FrameAddress(
+	        xc7series::BlockType::CLB_IO_CLK, false, 0, 0, 0)}));
+	Configuration<Series7>::PacketData packet_data(101, 0);
+
+	// The BSPI values Vivado 2025.2 writes for
+	// BITSTREAM.CONFIG.SPI_BUSWIDTH 1, 2 and 4, without and with
+	// BITSTREAM.CONFIG.SPI_32BIT_ADDR YES.
+	const struct {
+		int bus_width;
+		bool address_32bit;
+		uint32_t bspi;
+	} cases[] = {
+	    {1, false, 0x0000000B}, {2, false, 0x0000013B},
+	    {4, false, 0x0000026B}, {1, true, 0x0000000C},
+	    {2, true, 0x0000013C},  {4, true, 0x0000026C},
+	};
+	for (const auto& c : cases) {
+		Series7::ConfigurationPackage plain;
+		Configuration<Series7>::createConfigurationPackage(
+		    plain, packet_data, test_part);
+		Series7::ConfigurationPackage spi;
+		Configuration<Series7>::createConfigurationPackage(
+		    spi, packet_data, test_part);
+		Configuration<Series7>::addSpiReadOptions(spi, c.bus_width,
+		                                          c.address_32bit);
+
+		// The first packet stays, then BSPI, CMD BSPI_READ and a
+		// NOP, then the rest unchanged.
+		ASSERT_EQ(spi.size(), plain.size() + 3);
+		EXPECT_EQ(spi[0]->opcode(), plain[0]->opcode());
+		EXPECT_EQ(
+		    spi[1]->opcode(),
+		    ConfigurationPacket<Series7::ConfRegType>::Opcode::Write);
+		EXPECT_EQ(spi[1]->address(), Series7::ConfRegType::BSPI);
+		ASSERT_EQ(spi[1]->data().size(), 1);
+		EXPECT_EQ(spi[1]->data()[0], c.bspi);
+		EXPECT_EQ(spi[2]->address(), Series7::ConfRegType::CMD);
+		ASSERT_EQ(spi[2]->data().size(), 1);
+		EXPECT_EQ(spi[2]->data()[0], 0x12u);
+		EXPECT_EQ(
+		    spi[3]->opcode(),
+		    ConfigurationPacket<Series7::ConfRegType>::Opcode::NOP);
+		for (size_t i = 1; i < plain.size(); i++) {
+			EXPECT_EQ(spi[i + 3]->address(), plain[i]->address());
+			EXPECT_EQ(spi[i + 3]->data(), plain[i]->data());
+		}
+	}
+	Series7::ConfigurationPackage bad;
+	EXPECT_THROW(Configuration<Series7>::addSpiReadOptions(bad, 3, false),
+	             std::invalid_argument);
+}
+
+TEST(ConfigurationTest, ConfigRateMatchesVivado) {
+	auto test_part = absl::optional<xc7series::Part>(xc7series::Part(
+	    0x1234,
+	    std::vector<xc7series::FrameAddress>{xc7series::FrameAddress(
+	        xc7series::BlockType::CLB_IO_CLK, false, 0, 0, 0)}));
+	Configuration<Series7>::PacketData packet_data(101, 0);
+
+	// The COR0 values Vivado 2025.2 writes for each
+	// BITSTREAM.CONFIG.CONFIGRATE; 3 MHz is also the default.
+	const std::map<int, uint32_t> cor0{
+	    {3, 0x02003FE5},  {6, 0x02203FE5},  {9, 0x02023FE5},
+	    {12, 0x02403FE5}, {16, 0x02223FE5}, {22, 0x02083FE5},
+	    {26, 0x02243FE5}, {33, 0x02423FE5}, {40, 0x02163FE5},
+	    {50, 0x022A3FE5}, {66, 0x02303FE5},
+	};
+	auto find_cor0 = [](const Series7::ConfigurationPackage& packets) {
+		for (auto& packet : packets) {
+			if (packet->address() == Series7::ConfRegType::COR0) {
+				return packet->data()[0];
+			}
+		}
+		return 0u;
+	};
+	Series7::ConfigurationPackage plain;
+	Configuration<Series7>::createConfigurationPackage(plain, packet_data,
+	                                                   test_part);
+	EXPECT_EQ(find_cor0(plain), cor0.at(3));
+	for (const auto& c : cor0) {
+		Series7::ConfigurationPackage packets;
+		Configuration<Series7>::createConfigurationPackage(
+		    packets, packet_data, test_part);
+		Configuration<Series7>::setConfigRate(packets, c.first);
+		ASSERT_EQ(packets.size(), plain.size());
+		EXPECT_EQ(find_cor0(packets), c.second) << c.first << " MHz";
+	}
+	Series7::ConfigurationPackage packets;
+	Configuration<Series7>::createConfigurationPackage(packets, packet_data,
+	                                                   test_part);
+	EXPECT_THROW(Configuration<Series7>::setConfigRate(packets, 10),
+	             std::invalid_argument);
+}
+
+// The frame that an FDRI write followed by MFW leaves for MFWR is its last
+// one. Any other FDRI write ends with a frame of padding.
+static std::map<uint32_t, std::vector<uint32_t>> FramesWritten(
+    const Series7::ConfigurationPackage& packets,
+    const xc7series::Part& part) {
+	std::map<uint32_t, std::vector<uint32_t>> written;
+	constexpr size_t kWords = Series7::words_per_frame;
+	uint32_t address = 0;
+	std::vector<uint32_t> buffer;
+	for (size_t i = 0; i < packets.size(); i++) {
+		const auto& packet = *packets[i];
+		const auto& data = packet.data();
+		if (packet.address() == Series7::ConfRegType::FAR &&
+		    data.size() == 1) {
+			address = data[0];
+		} else if (packet.address() == Series7::ConfRegType::FDRI &&
+		           !data.empty()) {
+			const auto& next = *packets[i + 1];
+			const bool feeds_mfwr =
+			    next.address() == Series7::ConfRegType::CMD &&
+			    next.data()[0] == 2;
+			const size_t count = data.size() / kWords;
+			xc7series::FrameAddress frame = address;
+			for (size_t ii = 0; ii < count; ii++) {
+				buffer.assign(data.begin() + ii * kWords,
+				              data.begin() + (ii + 1) * kWords);
+				const bool is_padding =
+				    !feeds_mfwr && ii + 1 == count;
+				if (is_padding) {
+					break;
+				}
+				written[frame] = buffer;
+				auto next_frame =
+				    part.GetNextFrameAddress(frame);
+				if (!next_frame) {
+					break;
+				}
+				const bool is_new_row =
+				    *next_frame >> 17 != frame >> 17;
+				if (is_new_row) {
+					ii += 2;
+				}
+				frame = *next_frame;
+			}
+		} else if (packet.address() == Series7::ConfRegType::MFWR &&
+		           data.size() == 4) {
+			written[address] = buffer;
+		}
+	}
+	return written;
+}
+
+static std::vector<xc7series::FrameAddress> TwoRowsAndABlockRamRow(
+    int frames_per_row) {
+	std::vector<xc7series::FrameAddress> addresses;
+	for (int row = 0; row < 3; row++) {
+		const auto type = row == 2 ? xc7series::BlockType::BLOCK_RAM
+		                           : xc7series::BlockType::CLB_IO_CLK;
+		for (int minor = 0; minor < frames_per_row; minor++) {
+			addresses.push_back(xc7series::FrameAddress(
+			    type, false, row % 2, 0, minor));
+		}
+	}
+	return addresses;
+}
+
+// Every packet from the first FAR write to the end of the frames, as Vivado
+// 2026.1 writes them.
+TEST(ConfigurationTest, CompressFramesCopiesEqualFramesInARow) {
+	const auto addresses = TwoRowsAndABlockRamRow(6);
+	auto part =
+	    absl::optional<xc7series::Part>(xc7series::Part(0x1234, addresses));
+	// Frame 1 has a copy, and frame 2 comes right after it but must not go
+	// in the same write. The write of frame 5 goes on through row 1, which
+	// repeats data of row 0 that is not a copy there, to the first frame of
+	// the block RAM. The last write ends with the part.
+	const uint32_t values[] = {
+	    0, 1, 2, 1, 0, 3,  // row 0
+	    3, 4, 5, 6, 7, 8,  // row 1
+	    0, 0, 9, 0, 0, 7,  // block RAM
+	};
+	Frames<Series7> frames;
+	for (size_t i = 0; i < addresses.size(); i++) {
+		frames.getFrames()[addresses[i]] =
+		    std::vector<uint32_t>(101, values[i]);
+	}
+	auto packet_data =
+	    Configuration<Series7>::createType2ConfigurationPacketData(
+	        frames.getFrames(), part);
+	Series7::ConfigurationPackage packets;
+	Configuration<Series7>::createConfigurationPackage(packets, packet_data,
+	                                                   part);
+	Configuration<Series7>::compressFrames(packets, frames.getFrames(),
+	                                       packet_data);
+
+	// {address of the FDRI write, frames in it with the padding, copies}
+	const struct {
+		uint32_t address;
+		size_t frames;
+		std::vector<uint32_t> copies;
+	} writes[] = {
+	    {0x000000, 1, {0x000004}},
+	    {0x000001, 1, {0x000003}},
+	    {0x000002, 2, {}},
+	    {0x000005, 12, {0x800001, 0x800003, 0x800004}},
+	    {0x800002, 2, {}},
+	    {0x800005, 3, {}},
+	};
+	std::vector<std::pair<Series7::ConfRegType, std::vector<uint32_t>>>
+	    expected;
+	using Reg = Series7::ConfRegType;
+	auto nops = [&](int count) {
+		expected.insert(expected.end(), count, {Reg::CRC, {}});
+	};
+	for (const auto& write : writes) {
+		if (write.address == 0) {
+			expected.push_back({Reg::FAR, {0}});
+			expected.push_back({Reg::CMD, {1}});
+		} else {
+			expected.push_back({Reg::CMD, {1}});
+			nops(1);
+			expected.push_back({Reg::FAR, {write.address}});
+		}
+		nops(1);
+		expected.push_back({Reg::FDRI, {}});
+		if (write.copies.empty()) {
+			continue;
+		}
+		const int nops_after_mfwr = write.copies[0] >= 0x800000 ? 8 : 0;
+		expected.push_back({Reg::CMD, {2}});
+		nops(12);
+		expected.push_back({Reg::MFWR, std::vector<uint32_t>(8, 0)});
+		nops(nops_after_mfwr);
+		for (uint32_t copy : write.copies) {
+			expected.push_back({Reg::FAR, {copy}});
+			expected.push_back(
+			    {Reg::MFWR, std::vector<uint32_t>(4, 0)});
+			nops(nops_after_mfwr);
+		}
+	}
+	size_t first = 0;
+	while (packets[first]->address() != Reg::FAR) {
+		first++;
+	}
+	ASSERT_GE(packets.size(), first + expected.size());
+	size_t write = 0;
+	for (size_t i = 0; i < expected.size(); i++) {
+		const auto& packet = *packets[first + i];
+		EXPECT_EQ(packet.address(), expected[i].first) << i;
+		if (expected[i].first == Reg::FDRI) {
+			EXPECT_EQ(packet.data().size(),
+			          writes[write++].frames * 101);
+		} else {
+			EXPECT_EQ(packet.data(),
+			          absl::MakeConstSpan(expected[i].second))
+			    << i;
+		}
+	}
+
+	const auto written = FramesWritten(packets, *part);
+	ASSERT_EQ(written.size(), addresses.size());
+	for (const auto& frame : frames.getFrames()) {
+		EXPECT_EQ(written.at(frame.first), frame.second)
+		    << std::hex << frame.first;
+	}
+
+	// Bit 12 of CTL1 is set in the header, before the frames, and cleared
+	// right after LFRM. The package has no other CTL1 write.
+	std::vector<size_t> ctl1;
+	for (size_t i = 0; i < packets.size(); i++) {
+		if (packets[i]->address() == Reg::CTL1) {
+			ctl1.push_back(i);
+		}
+	}
+	ASSERT_EQ(ctl1.size(), 2u);
+	ASSERT_GE(ctl1[0], 1u);
+	EXPECT_LT(ctl1[0], first);
+	EXPECT_GE(ctl1[1] - 2, first + expected.size());
+	const struct {
+		size_t index;
+		Reg reg;
+		uint32_t value;
+	} control[] = {
+	    {ctl1[0] - 1, Reg::MASK, 0x1000}, {ctl1[0], Reg::CTL1, 0x1000},
+	    {ctl1[1] - 2, Reg::CMD, 3},  // LFRM
+	    {ctl1[1] - 1, Reg::MASK, 0x1000}, {ctl1[1], Reg::CTL1, 0},
+	};
+	for (const auto& write : control) {
+		const auto& packet = *packets[write.index];
+		EXPECT_EQ(packet.address(), write.reg) << write.index;
+		EXPECT_EQ(packet.data(), absl::MakeConstSpan(&write.value, 1))
+		    << write.index;
+	}
+}
+
+// Without equal frames there is one write, the one of an uncompressed
+// bitstream. A type 1 packet has up to 2047 words: 18 frames with the padding
+// fit and 21 do not.
+TEST(ConfigurationTest, CompressFramesWithoutEqualFrames) {
+	for (const int frames_per_row : {4, 5}) {
+		const auto addresses = TwoRowsAndABlockRamRow(frames_per_row);
+		auto part = absl::optional<xc7series::Part>(
+		    xc7series::Part(0x1234, addresses));
+		Frames<Series7> frames;
+		for (size_t i = 0; i < addresses.size(); i++) {
+			frames.getFrames()[addresses[i]] =
+			    std::vector<uint32_t>(101, i + 1);
+		}
+		auto packet_data =
+		    Configuration<Series7>::createType2ConfigurationPacketData(
+		        frames.getFrames(), part);
+		const auto uncompressed = packet_data;
+		Series7::ConfigurationPackage packets;
+		Configuration<Series7>::createConfigurationPackage(
+		    packets, packet_data, part);
+		Configuration<Series7>::compressFrames(
+		    packets, frames.getFrames(), packet_data);
+
+		size_t fdri_writes = 0;
+		for (const auto& packet : packets) {
+			EXPECT_NE(packet->address(),
+			          Series7::ConfRegType::MFWR);
+			if (packet->address() != Series7::ConfRegType::FDRI ||
+			    packet->data().empty()) {
+				continue;
+			}
+			fdri_writes++;
+			EXPECT_EQ(packet->data(),
+			          absl::MakeConstSpan(uncompressed));
+			EXPECT_EQ(packet->header_type(),
+			          static_cast<unsigned int>(
+			              frames_per_row == 4 ? TYPE1 : TYPE2));
+		}
+		EXPECT_EQ(fdri_writes, 1u);
+	}
+}
+
+// Compressing twice is an error that leaves the package as it was, also when no
+// frame is repeated and the package has no MFWR write.
+TEST(ConfigurationTest, CompressFramesRejectsACompressedPackage) {
+	for (const bool has_copies : {true, false}) {
+		const auto addresses = TwoRowsAndABlockRamRow(4);
+		auto part = absl::optional<xc7series::Part>(
+		    xc7series::Part(0x1234, addresses));
+		Frames<Series7> frames;
+		for (size_t i = 0; i < addresses.size(); i++) {
+			frames.getFrames()[addresses[i]] =
+			    std::vector<uint32_t>(101, has_copies ? 0 : i + 1);
+		}
+		auto packet_data =
+		    Configuration<Series7>::createType2ConfigurationPacketData(
+		        frames.getFrames(), part);
+		Series7::ConfigurationPackage packets;
+		Configuration<Series7>::createConfigurationPackage(
+		    packets, packet_data, part);
+		Configuration<Series7>::compressFrames(
+		    packets, frames.getFrames(), packet_data);
+		const bool has_mfwr = std::any_of(
+		    packets.begin(), packets.end(), [](const auto& packet) {
+			    return packet->address() ==
+			           Series7::ConfRegType::MFWR;
+		    });
+		EXPECT_EQ(has_mfwr, has_copies);
+
+		const auto compressed = packets;
+		const auto compressed_data = packet_data;
+		EXPECT_THROW(Configuration<Series7>::compressFrames(
+		                 packets, frames.getFrames(), packet_data),
+		             std::invalid_argument);
+		EXPECT_EQ(packets, compressed);
+		EXPECT_EQ(packet_data, compressed_data);
 	}
 }

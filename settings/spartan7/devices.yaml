@@ -10,9 +10,12 @@
   fabric: "xc7s100"
 "xc7s100":
   fabric: "xc7s100"
-# xc7s6 and xc7s15 are a fourth, smaller die (1324 frames, 35 columns against
-# xc7s25's 3060 and 75) and have no fabric of their own yet.  They are left
-# unmapped on purpose: an unmapped part fails loudly, while pointing them at
-# another device's fabric silently addresses the wrong frames -- the failure
-# mode that made every xc7s25 bitstream wrong until this device got its own
-# model.
+# xc7s6 and xc7s15 are one die, a fourth one after xc7s25, xc7s50 and
+# xc7s75/xc7s100 (1324 frames, 35 columns against xc7s25's 3060 and 75):
+# Vivado reports the identical 4823-tile grid for xc7s6csga225-1 and
+# xc7s15csga225-1 (tile for tile: type, position, sites, clock region), and
+# their part.yaml frame layouts are identical.  The IDCODEs differ.
+"xc7s6":
+  fabric: "xc7s15"
+"xc7s15":
+  fabric: "xc7s15"
