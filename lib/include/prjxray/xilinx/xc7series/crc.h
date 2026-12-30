@@ -24,7 +24,7 @@ namespace xc7series {
 // Extend the current CRC value with one register address (5bit) and
 // frame data (32bit) pair and return the newly computed CRC value.
 
-uint32_t icap_crc(uint32_t addr, uint32_t data, uint32_t prev) {
+inline uint32_t icap_crc(uint32_t addr, uint32_t data, uint32_t prev) {
 	constexpr int kAddressBitWidth = 5;
 	constexpr int kDataBitWidth = 32;
 

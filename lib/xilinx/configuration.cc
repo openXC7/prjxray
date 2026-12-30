@@ -25,6 +25,7 @@
 #include <prjxray/xilinx/spartan6/command.h>
 #include <prjxray/xilinx/xc7series/command.h>
 #include <prjxray/xilinx/xc7series/configuration_options_0_value.h>
+#include <prjxray/xilinx/xc7series/crc.h>
 
 namespace prjxray {
 namespace xilinx {
@@ -831,6 +832,171 @@ void Configuration<Series7>::compressFrames(
 	    });
 	out_packets.insert(lfrm + 1, frame_packets.begin(),
 	                   frame_packets.end());
+}
+
+template <>
+void Configuration<Series7>::setEnableFallback(
+    Series7::ConfigurationPackage& out_packets,
+    bool enable) {
+	using ConfigurationRegister = Series7::ConfRegType;
+	using Packet = ConfigurationPacket<ConfigurationRegister>;
+	// UG470 Table 5-25: CTL0 bit 10 (ConfigFallback) is 0 when fallback is
+	// enabled and 1 when disabled.
+	constexpr uint32_t kConfigFallbackDisableBit = 1u << 10;
+	size_t updated = 0;
+	for (auto& packet : out_packets) {
+		if (packet->opcode() == Packet::Opcode::Write &&
+		    packet->address() == ConfigurationRegister::CTL0 &&
+		    packet->data().size() == 1) {
+			uint32_t ctl0 = packet->data()[0];
+			if (enable) {
+				ctl0 &= ~kConfigFallbackDisableBit;
+			} else {
+				ctl0 |= kConfigFallbackDisableBit;
+			}
+			packet.reset(new ConfigurationPacketWithPayload<
+			             1, ConfigurationRegister>(
+			    Packet::Opcode::Write, ConfigurationRegister::CTL0,
+			    {ctl0}));
+			++updated;
+		}
+	}
+	if (updated == 0) {
+		throw std::invalid_argument(
+		    "configuration package has no CTL0 write");
+	}
+}
+
+template <>
+void Configuration<Series7>::setWatchdogTimer(
+    Series7::ConfigurationPackage& out_packets,
+    uint32_t timer_value) {
+	using ConfigurationRegister = Series7::ConfRegType;
+	using Packet = ConfigurationPacket<ConfigurationRegister>;
+	for (auto& packet : out_packets) {
+		if (packet->opcode() == Packet::Opcode::Write &&
+		    packet->address() == ConfigurationRegister::TIMER &&
+		    packet->data().size() == 1) {
+			packet.reset(new ConfigurationPacketWithPayload<
+			             1, ConfigurationRegister>(
+			    Packet::Opcode::Write, ConfigurationRegister::TIMER,
+			    {timer_value}));
+			return;
+		}
+	}
+	throw std::invalid_argument("configuration package has no TIMER write");
+}
+
+template <>
+void Configuration<Series7>::setWarmBootStartAddress(
+    Series7::ConfigurationPackage& out_packets,
+    uint32_t wbstar,
+    bool trigger_iprog) {
+	using ConfigurationRegister = Series7::ConfRegType;
+	using Packet = ConfigurationPacket<ConfigurationRegister>;
+	for (size_t i = 0; i < out_packets.size(); ++i) {
+		auto& packet = out_packets[i];
+		if (packet->opcode() != Packet::Opcode::Write ||
+		    packet->address() != ConfigurationRegister::WBSTAR ||
+		    packet->data().size() != 1) {
+			continue;
+		}
+		if (trigger_iprog) {
+			bool has_cmd_after = (i + 1 < out_packets.size());
+			if (has_cmd_after) {
+				const auto& next = out_packets[i + 1];
+				const uint32_t cmd_nop = static_cast<uint32_t>(
+				    xc7series::Command::NOP);
+				const uint32_t cmd_iprog =
+				    static_cast<uint32_t>(
+				        xc7series::Command::IPROG);
+				has_cmd_after =
+				    (next->opcode() == Packet::Opcode::Write &&
+				     next->address() ==
+				         ConfigurationRegister::CMD &&
+				     next->data().size() == 1 &&
+				     (next->data()[0] == cmd_nop ||
+				      next->data()[0] == cmd_iprog));
+			}
+			if (!has_cmd_after) {
+				throw std::invalid_argument(
+				    "configuration package has no CMD NULL "
+				    "write after WBSTAR");
+			}
+			out_packets[i + 1].reset(
+			    new ConfigurationPacketWithPayload<
+			        1, ConfigurationRegister>(
+			        Packet::Opcode::Write,
+			        ConfigurationRegister::CMD,
+			        {static_cast<uint32_t>(
+			            xc7series::Command::IPROG)}));
+		}
+		packet.reset(new ConfigurationPacketWithPayload<
+		             1, ConfigurationRegister>(
+		    Packet::Opcode::Write, ConfigurationRegister::WBSTAR,
+		    {wbstar}));
+		return;
+	}
+	throw std::invalid_argument(
+	    "configuration package has no WBSTAR write");
+}
+
+template <>
+void Configuration<Series7>::enableCrc(
+    Series7::ConfigurationPackage& out_packets) {
+	using ConfigurationRegister = Series7::ConfRegType;
+	using Packet = ConfigurationPacket<ConfigurationRegister>;
+	uint32_t crc = 0;
+	bool seen_fdri = false;
+	absl::optional<size_t> target_idx;
+	uint32_t target_crc = 0;
+	auto last_reg = ConfigurationRegister::CRC;
+
+	// Scan and validate the full package before mutating anything so that
+	// any exception leaves out_packets unchanged.
+	for (size_t i = 0; i < out_packets.size(); ++i) {
+		const auto& packet = out_packets[i];
+		if (packet->opcode() != Packet::Opcode::Write) {
+			continue;
+		}
+		if (packet->header_type() == TYPE1) {
+			last_reg = packet->address();
+		}
+		const ConfigurationRegister reg = last_reg;
+		if (reg == ConfigurationRegister::FDRI &&
+		    !packet->data().empty()) {
+			seen_fdri = true;
+		}
+		if (reg == ConfigurationRegister::CRC &&
+		    packet->data().size() == 1) {
+			throw std::invalid_argument(
+			    "configuration package already has a CRC write");
+		}
+		if (reg == ConfigurationRegister::CMD &&
+		    packet->data().size() == 1 &&
+		    packet->data()[0] ==
+		        static_cast<uint32_t>(xc7series::Command::RCRC)) {
+			if (seen_fdri && !target_idx.has_value()) {
+				target_idx = i;
+				target_crc = crc;
+			} else {
+				crc = 0;
+			}
+			continue;
+		}
+		const uint32_t reg_addr = static_cast<uint32_t>(reg);
+		for (uint32_t word : packet->data()) {
+			crc = xc7series::icap_crc(reg_addr, word, crc);
+		}
+	}
+	if (!target_idx.has_value()) {
+		throw std::invalid_argument(
+		    "configuration package has no post-FDRI RCRC write");
+	}
+	out_packets[*target_idx].reset(
+	    new ConfigurationPacketWithPayload<1, ConfigurationRegister>(
+	        Packet::Opcode::Write, ConfigurationRegister::CRC,
+	        {target_crc}));
 }
 
 template <>
