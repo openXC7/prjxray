@@ -16,7 +16,7 @@ tiles.  A more general version of this script could be created, but that was
 not the point of this script.
 
 """
-from fasm import parse_fasm_filename
+from fasm_toolkit.old_fasm import parse_fasm_filename
 
 
 def main():

@@ -11,7 +11,7 @@
 
 from __future__ import print_function
 
-import fasm
+import fasm_toolkit.old_fasm as fasm
 import argparse
 import json
 import os

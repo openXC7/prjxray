@@ -12,7 +12,7 @@ import xjson
 import csv
 import argparse
 import sys
-import fasm
+import fasm_toolkit.old_fasm as fasm
 from prjxray.db import Database
 from prjxray.roi import Roi
 from prjxray.util import get_db_root, get_part

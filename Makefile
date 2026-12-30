@@ -30,8 +30,7 @@ env:
 	# Check that prjxray are available
 	$(IN_ENV) python -c "import prjxray"
 	# Check fasm library was installed
-	$(IN_ENV) python -c "import fasm"
-	$(IN_ENV) python -c "import fasm.output"
+	$(IN_ENV) python -c "import fasm_toolkit.old_fasm"
 	# Check sdfparse lib was installed
 	$(IN_ENV) python -c "import sdf_timing"
 	$(IN_ENV) python -c "import sdf_timing.sdfparse"

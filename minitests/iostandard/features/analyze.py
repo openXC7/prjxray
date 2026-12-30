@@ -25,7 +25,7 @@ import random
 from collections import defaultdict
 
 from prjxray import util
-import fasm
+import fasm_toolkit.old_fasm as fasm
 
 # =============================================================================
 
