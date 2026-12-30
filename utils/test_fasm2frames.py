@@ -201,18 +201,164 @@ CLBLM_L_X10Y102.SLICEM_X0.SRUSEDMUX 1
         '''
         bits = frm2bits(
             self.fasm2frames('RIOB33_X60Y1.IOB_Y0.SOMETHING.STEPDOWN\n'))
-        # RIOB33.IOB_Y*.SOMETHING.STEPDOWN is 00_03 and HCLK_IOI3.STEPDOWN
-        # 00_16: word 2 of RIOB33_X60Y1, word 6 of RIOB33_X60Y3 and word 50
-        # of HCLK_IOI3_X150Y26, all in frame 0x00402000.
+        # STEPDOWN is 00_67 for RIOB33.IOB_Y0, 00_03 for RIOB33.IOB_Y1 and
+        # 00_16 for HCLK_IOI3: words 4 and 2 of RIOB33_X60Y1, words 8 and 6
+        # of RIOB33_X60Y3 and word 50 of HCLK_IOI3_X150Y26, all in frame
+        # 0x00402000.
         self.assertEqual(
-            {(0x00402000, 2, 3), (0x00402000, 6, 3), (0x00402000, 50, 16)},
-            {b
-             for b in bits
-             if b[0] == 0x00402000})
+            {
+                (0x00402000, 2, 3), (0x00402000, 4, 3), (0x00402000, 6, 3),
+                (0x00402000, 8, 3), (0x00402000, 50, 16)
+            }, {b
+                for b in bits
+                if b[0] == 0x00402000})
 
     def test_stepdown_2(self):
         self.bitread_frm_equals(
             'iob/riob_stepdown.fasm', 'iob/riob_stepdown.bits')
+
+    # LIOB33_SING_X0Y0 (offset 0) and LIOB33_SING_X0Y49 (offset 99) are the
+    # bottom and top *_SING tiles of the 0x00400000 frames, both 2 words and
+    # aliased to LIOB33 with start_offset 2 and 0. LIOB33 has IOB_Y1 in
+    # words 0-1 and IOB_Y0 in words 2-3, so the site a SING tile lacks maps
+    # to word -2 (bottom) or 101 (top).
+    def fasm2frames_stderr(self, fin_data, **kw):
+        stderr = StringIO()
+        with mock.patch.object(sys, 'stderr', stderr):
+            frm = self.fasm2frames(fin_data, sparse=True, **kw)
+        return frm2bits(frm), stderr.getvalue()
+
+    def assertOutsideTile(self, tile, feature, words):
+        '''tile.feature warns and is left out, or fails with strict=True'''
+        fasm_line = tile + '.' + feature
+        message = (
+            "Feature {} of tile {} has bits outside the tile ({}) from line "
+            "'{}'".format(feature, tile, words, fasm_line))
+
+        stderr = StringIO()
+        with mock.patch.object(sys, 'stderr', stderr):
+            frm = self.fasm2frames(fasm_line + '\n', sparse=True)
+        # Word -2 used to end up in word 99 of the same frame, a bit of the
+        # top SING tile. The feature's in-tile bits are left out too, and
+        # its frames are not marked in use (a sparse output has no frames).
+        self.assertEqual(frm, '# no frames\n')
+        self.assertIn(
+            'WARNING: ' + message + '; leaving the feature out',
+            stderr.getvalue())
+
+        with self.assertRaisesRegex(fasm_assembler.FasmOutOfTileBits,
+                                    re.escape(message)):
+            self.fasm2frames(fasm_line + '\n', strict=True)
+
+        # XRAY_ALLOW_MISSING_FEATURES=1 lets a missing feature through, but
+        # not a feature outside its tile when strict.
+        with mock.patch.dict(os.environ,
+                             {'XRAY_ALLOW_MISSING_FEATURES': '1'}), \
+                mock.patch.object(sys, 'stderr', StringIO()), \
+                self.assertRaisesRegex(fasm_assembler.FasmOutOfTileBits,
+                                       re.escape(message)):
+            self.fasm2frames(
+                fasm_line + '\nLIOB33_X0Y1.IOB_Y0.NO_SUCH_FEATURE\n',
+                strict=True)
+
+    def test_sing_partly_outside(self):
+        '''A feature with bits both in and outside the tile is left out'''
+        # IN_DIFF has a bit in each site (words 2 and 0 of LIOB33), like
+        # DIFF.ZIBUF_LOW_PWR, so on a bottom SING tile only one is in it.
+        self.assertOutsideTile(
+            'LIOB33_SING_X0Y0', 'IOB_Y0.SOMETHING.IN_DIFF',
+            'word -2, but CLB_IO_CLK has words 0-1')
+        # A full LIOB33 tile has both sites.
+        bits, _ = self.fasm2frames_stderr(
+            'LIOB33_X0Y1.IOB_Y0.SOMETHING.IN_DIFF\n')
+        self.assertEqual(bits, {(0x00400000, 2, 4), (0x00400000, 4, 4)})
+
+    def test_sing_outside_stepdown(self):
+        '''A STEPDOWN left out is not copied to the rest of the bank'''
+        # Otherwise LIOB33_X0Y1, LIOB33_X0Y3 and HCLK_IOI3_X1Y26 of bank 99
+        # would get STEPDOWN.
+        stderr = StringIO()
+        with mock.patch.object(sys, 'stderr', stderr):
+            frm = self.fasm2frames(
+                'LIOB33_SING_X0Y0.IOB_Y1.SOMETHING.STEPDOWN\n', sparse=True)
+        self.assertEqual(frm, '# no frames\n')
+        self.assertIn('leaving the feature out', stderr.getvalue())
+
+    def test_strict_missing_features_allowed(self):
+        '''strict does not change XRAY_ALLOW_MISSING_FEATURES=1 alone'''
+        with mock.patch.dict(os.environ, {'XRAY_ALLOW_MISSING_FEATURES': '1'}):
+            bits, stderr = self.fasm2frames_stderr(
+                'LIOB33_X0Y1.IOB_Y0.SOMETHING.IN\n'
+                'LIOB33_X0Y1.IOB_Y0.NO_SUCH_FEATURE\n',
+                strict=True)
+        self.assertEqual(bits, {(0x00400000, 4, 1)})
+        self.assertIn('missing-feature lines suppressed', stderr)
+
+    def test_sing_bottom_absent_site(self):
+        '''A bottom SING tile's IOB_Y1 is below the tile, not in word 99'''
+        self.assertOutsideTile(
+            'LIOB33_SING_X0Y0', 'IOB_Y1.SOMETHING.IN',
+            'word -2, but CLB_IO_CLK has words 0-1')
+
+    def test_sing_top_absent_site(self):
+        '''A top SING tile's IOB_Y0 is past the end of the frame'''
+        self.assertOutsideTile(
+            'LIOB33_SING_X0Y49', 'IOB_Y0.SOMETHING.IN',
+            'word 101, but CLB_IO_CLK has words 99-100')
+
+    def test_sing_present_site(self):
+        '''The site a SING tile has is set in the tile's own words'''
+        for strict in (False, True):
+            with self.subTest(strict=strict):
+                bits, stderr = self.fasm2frames_stderr(
+                    'LIOB33_SING_X0Y0.IOB_Y0.SOMETHING.IN\n'
+                    'LIOB33_SING_X0Y49.IOB_Y1.SOMETHING.IN\n',
+                    strict=strict)
+                self.assertEqual(
+                    bits, {(0x00400000, 0, 1), (0x00400000, 99, 1)})
+                self.assertNotIn('outside the tile', stderr)
+
+    def test_sing_cleared_bit_outside(self):
+        '''A bit the feature clears outside the tile does not leave it out'''
+        # IN_SSTL sets a bit of its own site and clears one of the partner
+        # site, like RIOB18.IOB_Y1.SSTL12_SSTL135_SSTL15.IN.
+        for strict in (False, True):
+            with self.subTest(strict=strict):
+                bits, stderr = self.fasm2frames_stderr(
+                    'LIOB33_SING_X0Y0.IOB_Y0.SOMETHING.IN_SSTL\n'
+                    'LIOB33_SING_X0Y49.IOB_Y1.SOMETHING.IN_SSTL\n',
+                    strict=strict)
+                self.assertEqual(
+                    bits, {(0x00400000, 0, 6), (0x00400000, 99, 6)})
+                self.assertNotIn('outside the tile', stderr)
+                self.assertNotIn('invalid word address', stderr)
+
+    def test_main_strict(self):
+        '''main() --strict reports a feature outside its tile and fails'''
+        fasm_line = 'LIOB33_SING_X0Y0.IOB_Y1.SOMETHING.IN'
+        with tempfile.TemporaryDirectory() as d:
+            fn_in = os.path.join(d, 'design.fasm')
+            with open(fn_in, 'w') as f:
+                f.write(fasm_line + '\n')
+            argv = [
+                'fasm2frames', '--db-root',
+                self.filename_test_data('db'), '--part', 'xc7a200tffg1156-1',
+                '--strict', fn_in,
+                os.path.join(d, 'design.frm')
+            ]
+            stderr = StringIO()
+            with mock.patch.object(sys, 'argv', argv), \
+                    mock.patch.object(sys, 'stderr', stderr), \
+                    self.assertRaises(SystemExit) as cm:
+                fasm2frames.main()
+            self.assertEqual(cm.exception.code, 1)
+            self.assertIn(
+                "fasm2frames: error: Feature IOB_Y1.SOMETHING.IN of tile "
+                "LIOB33_SING_X0Y0 has bits outside the tile (word -2, but "
+                "CLB_IO_CLK has words 0-1) from line '{}'".format(fasm_line),
+                stderr.getvalue())
+            self.assertNotIn('Traceback', stderr.getvalue())
+            self.assertEqual(os.listdir(d), ['design.fasm'])
 
     # LIOB18_X1Y10 and LIOI_X2Y10 are grid neighbours sharing baseaddr
     # 0x00421000, offset 18 (the frames of virtex7's LIOB18_X81Y10 and
