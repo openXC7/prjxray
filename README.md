@@ -76,6 +76,40 @@ Build the C++ tools, in the prjxray root directory run:
 make build
 ```
 
+The executables (for example `xc7frames2bit`) are placed in `build/tools` and
+are not added to `PATH` automatically. Choose one of the following to make
+them available outside the prjxray environment:
+
+(Option 1) - Add the build directory to `PATH` (nothing is installed):
+
+```bash
+export PATH=$PWD/build/tools:$PATH
+```
+
+This lasts for the current shell. To make it permanent, add the line to your
+shell profile with the full path of this checkout instead of `$PWD`. Sourcing
+`settings/<device>.sh` in Step 7 sets `XRAY_TOOLS_DIR` to `build/tools`, but it
+does not modify `PATH`, so exported commands still need this step.
+
+(Option 2) - Install the tools with `make install`:
+
+```bash
+make install INSTALL_DIR=/path/to/prefix
+export PATH=/path/to/prefix/usr/local/bin:$PATH
+```
+
+`INSTALL_DIR` is passed to CMake as `DESTDIR`; with the default install prefix
+of `/usr/local` the binaries end up in `<INSTALL_DIR>/usr/local/bin`. To
+install system-wide into `/usr/local/bin`, run make as root. The Makefile
+refuses to run as root unless `ALLOW_ROOT` is set:
+
+```bash
+sudo make install ALLOW_ROOT=1
+```
+
+`bits2rbt` is the exception: it is built in `build/tools/bits2rbt`, and
+`make install` does not install it. Add that directory to `PATH` to use it.
+
 ### Step 5: ###
 Choose one of the following options:
 
@@ -92,20 +126,6 @@ make env
 sudo apt-get install python3 python3-pip python3-yaml
 sudo -H pip3 install -r requirements.txt
 ```
-
-This step is known to fail with a compiler error while building the `pyjson5`
-library when using Arch Linux and Fedora. If this occurs, `pyjson5` needs one
-change to build correctly:
-
-```bash
-git clone https://github.com/Kijewski/pyjson5.git
-cd pyjson5
-sed -i 's/char \*PyUnicode/const char \*PyUnicode/' src/_imports.pyx
-sudo make
-```
-
-This might give you an error about `sphinx_autodoc_typehints` but it should
-correctly build and install pyjson5. After this, run either option 1 or 2 again.
 
 ### Step 6: ###
 
