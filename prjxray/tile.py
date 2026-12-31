@@ -203,7 +203,7 @@ def get_site_pin_timing(site_pin_info):
 
     wire = site_pin_info['wire']
 
-    if 'delay' not in site_pin_info:
+    if site_pin_info.get('delay') is None:
         return wire, None
 
     delays = fast_slow_tuple_to_corners(site_pin_info['delay'])

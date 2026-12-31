@@ -68,6 +68,10 @@
                 "A": "LONG",
                 "B": {
                     "wire": "FAKE"
+                },
+                "C": {
+                    "delay": null,
+                    "wire": "FAKE"
                 }
             },
             "type": "SLICEM",

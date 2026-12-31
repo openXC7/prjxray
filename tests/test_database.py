@@ -180,10 +180,14 @@ def test_site_pin_timing(tile):
 
 
 def test_site_pins_without_timing(tile):
-    """ A is only a wire name, as in older databases. B has no delay. """
+    """ A is only a wire name, as in older databases.
+
+    B has no delay and the delay of C is null.
+    """
     pins = {pin.name: pin for pin in tile.get_sites()[1].site_pins}
     assert (pins['A'].wire, pins['A'].timing) == ('LONG', None)
     assert (pins['B'].wire, pins['B'].timing) == ('FAKE', None)
+    assert (pins['C'].wire, pins['C'].timing) == ('FAKE', None)
 
 
 def test_wire_info(tile):
