@@ -1,0 +1,35 @@
+{
+    "TINY_X0Y0": {
+        "bits": {
+            "CLB_IO_CLK": {
+                "baseaddr": "0x00000100",
+                "frames": 36,
+                "offset": 2,
+                "words": 2
+            },
+            "BLOCK_RAM": {
+                "baseaddr": "0x00800000",
+                "frames": 128,
+                "offset": 0,
+                "words": 10
+            }
+        },
+        "clock_region": "X0Y1",
+        "grid_x": 0,
+        "grid_y": 0,
+        "prohibited_sites": [],
+        "sites": {
+            "SLICE_X4Y7": "SLICEL",
+            "SLICE_X5Y7": "SLICEM"
+        },
+        "type": "TINY"
+    },
+    "NULL_X1Y0": {
+        "bits": {},
+        "grid_x": 1,
+        "grid_y": 0,
+        "prohibited_sites": [],
+        "sites": {},
+        "type": "NULL"
+    }
+}

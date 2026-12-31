@@ -188,13 +188,14 @@ def get_pip_timing(pip_timing_json):
 
 
 def get_site_pin_timing(site_pin_info):
-    """ Convert site_pin_info JSON into InPinTiming or OutPinTiming object.
+    """ Convert site_pin_info JSON into the wire and timing of the site pin.
 
     Returns
     -------
-    If timing information is not present for this site pin, returns None.
-    If this is an output pin, returns OutPinTiming.
-    If this is an input pin, returns InPinTiming.
+    Tuple of the wire name and the timing.
+    If timing information is not present for this site pin, timing is None.
+    If this is an output pin, timing is an OutPinTiming.
+    If this is an input pin, timing is an InPinTiming.
 
     """
     if isinstance(site_pin_info, str):
@@ -203,7 +204,7 @@ def get_site_pin_timing(site_pin_info):
     wire = site_pin_info['wire']
 
     if 'delay' not in site_pin_info:
-        return None
+        return wire, None
 
     delays = fast_slow_tuple_to_corners(site_pin_info['delay'])
 

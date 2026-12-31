@@ -1,0 +1,12 @@
+{
+    "type": "SLICEL",
+    "site_pins": {
+        "A": {
+            "direction": "IN"
+        },
+        "Q": {
+            "direction": "OUT"
+        }
+    },
+    "site_pips": {}
+}
