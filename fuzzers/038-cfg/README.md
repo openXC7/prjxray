@@ -12,3 +12,10 @@ site these database features use; `gen_sites()` excludes `ICAP_X0Y0`.
 On Zynq the three bits are set in every bitstream, with or without an
 ICAPE2, so they solve as a const1 and `add_constant_bits.py` adds the
 feature under both its names.
+
+The odd specimens also place a `DNA_PORT`, the even ones leave it out, so the
+fuzzer derives `DNA_PORT.IN_USE`: `26_2213 27_2210 27_2215`.  The
+`DNA_PORT` site is in `CFG_CENTER_TOP`, a tile without bits; its enable is in
+the `CFG_CENTER_MID` frames, so the feature is a `CFG_CENTER_MID` tile
+feature.  Placing it draws no random number, so the other sites keep the
+parameters they had.
