@@ -154,6 +154,12 @@ def main():
                 segmk.add_site_tag(site, '{}.IN_ONLY'.format(iostandard), 1)
                 segmk.add_tile_tag(d['tile'], 'IN_DIFF', 1)
 
+                # The internal 100 ohm termination exists for LVDS_25 only
+                # (HR banks at VCCO 2.5V).
+                if iostandard == 'LVDS_25':
+                    segmk.add_site_tag(
+                        site, 'LVDS_25.DIFF_TERM', d['DIFF_TERM'])
+
                 if iostandard in IBUF_LOW_PWR_SUPPORTED:
                     segmk.add_tile_tag(
                         tile, 'DIFF.IBUF_LOW_PWR', d['IBUF_LOW_PWR'])
