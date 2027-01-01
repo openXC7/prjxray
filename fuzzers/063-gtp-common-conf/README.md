@@ -31,3 +31,5 @@ In the [User Guide (pg 27)](https://www.xilinx.com/support/documentation/user_gu
 Using this port is highly discouraged to get the reference clock from the fabric, as the recommended way is to get the clock from an external source using the `IBUFDS_GTE2` primitive.
 
 Therefore, in addition to the parameters, `IN_USE` and `ZINV\INV` features, this fuzzer documents also the `GTREFCLK[01]_USED` and `BOTH_GTREFCLK[01]_USED` features.
+
+A fabric clock can also be given on the primitive's `GTGREFCLK0` or `GTGREFCLK1` port: half the GTPE2\_COMMONs get one, on either port, both using the `GTGREFCLK0` site pin (`GTGREFCLK0_USED`).  Vivado reports it as `REQP-49` ("reserved for test purposes"), which `generate.tcl` disables.  `GTGREFCLK0_USED` shares bits with the `GTREFCLK` features, so a GTPE2\_COMMON with a fabric clock gets no IBUFDS\_GTE2 clock, and each feature is solved on the GTPE2\_COMMONs without the other kind of clock.

@@ -109,9 +109,17 @@ def main():
             for param in ["PLL0LOCKDETCLK", "PLL1LOCKDETCLK", "DRPCLK"]:
                 segmk.add_site_tag(site, "INV_" + param, params[param])
 
-            for param in ["GTREFCLK0_USED", "GTREFCLK1_USED",
-                          "BOTH_GTREFCLK_USED"]:
-                segmk.add_site_tag(site, param, params[param])
+            # The fabric clock (GTGREFCLK) and the IBUFDS_GTE2 clocks share
+            # bits and are never used together (see top.py): each feature is
+            # solved on the GTPE2_COMMONs without the other kind of clock.
+            gtrefclk_used = params["GTREFCLK0_USED"] or params["GTREFCLK1_USED"]
+            if not params["GTGREFCLK0_USED"]:
+                for param in ["GTREFCLK0_USED", "GTREFCLK1_USED",
+                              "BOTH_GTREFCLK_USED"]:
+                    segmk.add_site_tag(site, param, params[param])
+            if not gtrefclk_used:
+                segmk.add_site_tag(
+                    site, "GTGREFCLK0_USED", params["GTGREFCLK0_USED"])
 
             segmk.add_site_tag(site, "ENABLE_DRP", params["ENABLE_DRP"])
 
