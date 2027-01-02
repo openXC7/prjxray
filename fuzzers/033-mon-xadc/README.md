@@ -1,12 +1,24 @@
 # XADC Fuzzer
 
-As of this writing, this fuzzer is not in the ROI
-To use it, you must run tilegrid first with these options (artix7):
+Solves the `XADC` site of the `MONITOR_BOT` tile:
 
-export XRAY_ROI_GRID_Y2=103
-export XRAY_ROI="SLICE_X0Y100:SLICE_X35Y149 RAMB18_X0Y40:RAMB18_X0Y59 RAMB36_X0Y20:RAMB36_X0Y29 DSP48_X0Y40:DSP48_X0Y59 IOB_X0Y100:IOB_X0Y149 XADC_X0Y0:XADC_X0Y0"
-005-tilegrid$ make monitor/build/segbits_tilegrid.tdb
-005-tilegrid$ make
+- `XADC.IN_USE`: every fourth specimen leaves the XADC out.
+- `XADC.INIT_40` .. `XADC.INIT_5F`: the 32 configuration registers, 16 bits
+  each, all random.
+- `XADC.ZINV_DCLK`, `XADC.ZINV_CONVSTCLK`: set when the pin's inverter is
+  bypassed.  `DCLK` is always connected and follows `IS_DCLK_INVERTED`.
+  `CONVSTCLK` is connected or not: an unconnected `CONVSTCLK` reads 1, so
+  Vivado inverts it unless the design sets `IS_CONVSTCLK_INVERTED`, and the
+  bit follows connected XOR inverted.
 
-Then run this fuzzer
+The digital inputs (`DI`, `DADDR`, `DEN`, `DWE`, `RESET`, `CONVST`) are
+connected or left unconnected at random.
 
+The XADC is outside the ROI: the site comes from the whole grid, and the
+tilegrid already has the `MONITOR_BOT` frames.  These frames are shared with
+the `INT_L` column next to it and with a `HCLK_L` row, whose bits the routing
+of the XADC's nets sets in every specimen; the bitfilter drops the bits that
+the `INT_L` and `HCLK_L` databases already explain.
+
+The `MONITOR_BOT` site pin pips (`ppips_monitor_bot.db`) come from
+`071-ppips`.

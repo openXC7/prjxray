@@ -7,13 +7,24 @@
 # SPDX-License-Identifier: ISC
 # read/write width is relatively slow to resolve
 # Even slower with multi bit masks...
-N := 20
+N := 30
 include ../fuzzer.mk
 
-database: $(SPECIMENS_OK)
+# The XADC tile is MONITOR_BOT, MONITOR_BOT_FUJI2 (kintex7) or
+# MONITOR_BOT_PELE1 (zynq7): one of them per part.
+MONITOR_TILE = $(patsubst segdata_%.txt,%,$(notdir $(firstword $(wildcard build/specimen_*/segdata_monitor_bot*.txt))))
+
+database: build/segbits_monitor_bot.db
+
+build/segbits_monitor_bot.rdb: $(SPECIMENS_OK)
+	${XRAY_SEGMATCH} -o build/segbits_monitor_bot.rdb $$(find -name 'segdata_monitor_bot*.txt')
+
+build/segbits_monitor_bot.db: build/segbits_monitor_bot.rdb
+	${XRAY_DBFIXUP} --db-root build --zero-db bits.dbf \
+		--seg-fn-in build/segbits_monitor_bot.rdb \
+		--seg-fn-out build/segbits_monitor_bot.db
 
 pushdb:
-	echo "FIXME" && false
+	${XRAY_MERGEDB} $(MONITOR_TILE) build/segbits_monitor_bot.db
 
 .PHONY: database pushdb
-
